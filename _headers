@@ -1,0 +1,5 @@
+/*
+  X-Content-Type-Options: nosniff
+/games/terraria/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
