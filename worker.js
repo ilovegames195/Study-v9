@@ -63,14 +63,15 @@ async function accountRoute(request,env,url){
  await bucket.put(sessionKey(name),JSON.stringify({hash:await sha(token),expires:Date.now()+age*1000}));
  return sessionResponse({ok:true,player:name},name+"."+token,body.remember===true?age:null);
 }
-async function vault(request,env,url){
+async function vault(request,env,url,slot='terraria'){
   const name=await auth(request,env);
   if(!name) return fail("Please sign in.",401);
   if((request.method!=="GET" && request.headers.get("Origin")!==url.origin) || (request.headers.get("Origin") && request.headers.get("Origin")!==url.origin)) return fail("Origin not allowed.",403);
   const bucket=env.GAME_ASSETS;
-  const prefix="private-vault/v1/"+name+"/terraria/";
+  const prefix="private-vault/v1/"+name+"/"+slot+"/";
+  const limit=slot==="terraria-saves"?128*1024*1024:MAX;
   const manifestKey=prefix+"manifest.json";
-  const path=url.pathname;
+  const path=slot==="terraria"?url.pathname:url.pathname.replace("/api/vault/"+slot,"/api/vault");
   const method=request.method;
   if(path==="/api/vault" && method==="GET"){
     const obj=await bucket.get(manifestKey);
@@ -83,7 +84,7 @@ async function vault(request,env,url){
   const match=path.match(/^\/api\/vault\/chunk\/(0|[1-9][0-9]{0,2})$/);
   if(match){
     const i=Number(match[1]);
-    if(i>=MAX/CHUNK) return fail("Chunk outside storage limit.",400);
+    if(i>=limit/CHUNK) return fail("Chunk outside storage limit.",400);
     const objectKey=prefix+"chunk/"+i;
     if(method==="PUT"){
       const id=request.headers.get("X-Upload-ID")||"";
@@ -107,7 +108,7 @@ async function vault(request,env,url){
   if(path==="/api/vault/finish" && method==="POST"){
     if(Number(request.headers.get("Content-Length"))<1||Number(request.headers.get("Content-Length"))>2048) return fail("Metadata too large.",413);
     const m=await request.json();
-    if(!m||!uploadId.test(m.id||"")||!Number.isSafeInteger(m.size)||m.size<1||m.size>MAX||typeof m.name!=="string"||!/^[a-zA-Z0-9_. -]{1,100}\.(tar|tar\.gz|txt)$/.test(m.name)) return fail("Invalid archive metadata.",400);
+    if(!m||!uploadId.test(m.id||"")||!Number.isSafeInteger(m.size)||m.size<1||m.size>limit||typeof m.name!=="string"||!/^[a-zA-Z0-9_. -]{1,100}\.(tar|tar\.gz|txt)$/.test(m.name)) return fail("Invalid archive metadata.",400);
     const count=Math.ceil(m.size/CHUNK);
     const list=await bucket.list({prefix:prefix+"chunk/",limit:128,include:["customMetadata"]});
     const objects=new Map(list.objects.map(o=>[o.key,o]));
@@ -174,14 +175,32 @@ el("logout").onclick=async()=>{lock(true);try{await accountRequest("logout");sig
 el("upload").onclick=async()=>{const f=el("file").files[0];if(!f||f.size<1||f.size>1073741824||!/^[a-zA-Z0-9_. -]{1,100}\.(tar|tar\.gz|txt)$/.test(f.name)){message("Choose a valid .txt, .tar or .tar.gz file under 1 GiB.");return}if(!confirm("Replace your stored archive with "+f.name+"?"))return;lock(true);el("progress").value=0;try{const id=crypto.randomUUID();await api("/begin",{method:"POST"});for(let start=0,i=0;start<f.size;start+=chunkSize,i++){await api("/chunk/"+i,{method:"PUT",headers:{"X-Upload-ID":id},body:f.slice(start,start+chunkSize)});el("progress").value=Math.min(1,(start+chunkSize)/f.size);message("Uploading "+Math.round(el("progress").value*100)+"%")}await api("/finish",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,size:f.size,name:f.name})});await refresh();message("Upload complete.")}catch(e){message(e.message)}finally{lock(false)}};
 el("restore").onclick=async()=>{if(!window.showSaveFilePicker){message("File save picker unavailable. Use a supported home browser.");return}lock(true);el("progress").value=0;let out;try{const target=await showSaveFilePicker({suggestedName:"restored-archive"});const m=await refresh();if(!m)throw Error("Nothing stored.");out=await target.createWritable();for(let i=0;i<m.count;i++){const r=await api("/chunk/"+i);const b=await r.arrayBuffer();if(b.byteLength!==Math.min(chunkSize,m.size-i*chunkSize))throw Error("Invalid chunk length");await out.write(b);el("progress").value=(i+1)/m.count}await out.close();out=null;message("Restore complete. This does not import the game.")}catch(e){if(out)await out.abort().catch(()=>{});message(e.message)}finally{lock(false)}};
 </script></html>`;
+function vaultPage(slot){
+ const nav='<nav class="vault-nav"><a href="/vault">Terraria assets</a> · <a href="/vault/terraria-saves">Terraria save backups</a> · <a href="/vault/stardew">Stardew Valley storage</a></nav>';
+ let page=html.replace('<h1>Private player storage</h1>','<h1>Private player storage</h1>'+nav);
+ if(slot==="terraria")return page;
+ const isSaves=slot==="terraria-saves";
+ const title=isSaves?"Terraria save backups":"Stardew Valley personal archives";
+ const desc=isSaves?"Back up your own exported character and world save archive. Restore it manually on a personal device; live save sync is not enabled.":"Private storage for a personal Stardew Valley archive. No Stardew browser runtime is connected yet.";
+ page=page.replace('<h2>Terraria archive</h2>','<h2>'+title+'</h2>')
+ .replace('Storage test for personal Terraria archives. Each player uses their own account and their own files. This does not launch the game yet.',desc)
+ .replace('Use only your own legally obtained files where private backup is permitted. For now, test with a harmless .txt file. A new upload replaces the old one. Do not upload on two devices simultaneously.','Use only your own files where backup is permitted. Test with a harmless .txt file first. Uploading replaces only this storage slot. Do not upload on two devices simultaneously.')
+ .replace('Restore test file','Restore archive')
+ .replace('Limit: 1 GiB per player. Restore saves a file; automatic game import is not implemented.',(isSaves?'Limit: 128 MiB':'Limit: 1 GiB')+' for this storage slot. Restore saves a file locally.')
+ .replace('<p><a href="/games/terraria/">Open private Terraria test</a> (requires uploaded runtime and your own Content archive; separate personal browser profile).</p>','')
+ .replace('fetch("/api/vault"+path','fetch("/api/vault/'+slot+'"+path');
+ if(isSaves)page=page.replace('f.size>1073741824','f.size>134217728').replace('under 1 GiB.','under 128 MiB.');
+ return page;
+}
 export default {
  async fetch(request,env){
   const url=new URL(request.url);
   try{
    if(url.pathname==="/games/terraria"||url.pathname.startsWith("/games/terraria/")) return await terrarium(request,env,url);
-   if(url.pathname==="/vault") return new Response(html,{headers:{...safeHeaders,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}});
+   if(["/vault","/vault/stardew","/vault/terraria-saves"].includes(url.pathname)) return new Response(vaultPage(url.pathname.split("/")[2]||"terraria"),{headers:{...safeHeaders,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}});
    if(url.pathname.startsWith("/api/account/")) return await accountRoute(request,env,url);
-   if(url.pathname.startsWith("/api/vault")) return await vault(request,env,url);
+   for(const slot of ["stardew","terraria-saves"]){const base="/api/vault/"+slot;if(url.pathname===base||url.pathname.startsWith(base+"/"))return await vault(request,env,url,slot);}
+   if(url.pathname==="/api/vault"||url.pathname.startsWith("/api/vault/")) return await vault(request,env,url);
    return env.ASSETS.fetch(request);
   }catch(e){return fail("Storage request failed. Check configuration and retry.",500)}
  }
