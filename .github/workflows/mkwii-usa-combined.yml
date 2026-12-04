@@ -158,6 +158,27 @@ jobs:
               assert s.count(decl)==1 and s.count(call)==1
               s=s.replace(decl,"").replace(call,f"MKW_GUEST_FUNC({address})(ctx);")
           p.write_text(s)
+          # Migrate the remaining six address identities, matching the pinned upstream call sites.
+          reviewed={
+              "runtime/src/hle/audio/ax_effects.cpp":{"8012B830":2},
+              "runtime/src/hle/net/network_config.cpp":{"801D8D30":1,"801D9E94":1},
+              "runtime/src/hle/os/os_alarm.cpp":{"801AADE0":1,"801A0620":2},
+              "runtime/src/hle/os/os_scheduler.cpp":{"801A1ED8":1},
+          }
+          for path, entries in reviewed.items():
+              p=Path(path)
+              s=p.read_text()
+              ref=upstream(path)
+              assert '#include "guest_function_imports.h"' not in s
+              for address,count in entries.items():
+                  decl=f'extern "C" void func_{address}(CpuContext* ctx);\n'
+                  assert s.count(decl)==1, (path,address,"declaration")
+                  s=s.replace(decl,"")
+                  pattern=rf"\bfunc_{address}\((ctx|cpu)\)"
+                  s,n=re.subn(pattern,lambda m:f"MKW_GUEST_FUNC({address})({m[1]})",s)
+                  assert n==count and ref.count(f"MKW_GUEST_FUNC({address})")==count,(path,address,n)
+              p.write_text('#include "guest_function_imports.h"\n'+s)
+          print("Migrated all eight previously inventoried direct calls across four files.")
           # Make the regional definition available to translated object targets too.
           p=Path("runtime/cmake/PublicProducts.cmake")
           s=p.read_text()
@@ -168,10 +189,11 @@ jobs:
           print("Migrated two reviewed direct boot calls and added the regional registry lookup implementation.")
           PY
           git diff --check
-          echo "Remaining legacy direct calls (not yet migrated):"
+          echo "Check for any remaining legacy direct calls:"
           git grep -n -E 'func_[0-9A-Fa-f]{8}\(' -- runtime/src runtime/include > "$RUNNER_TEMP/legacy-calls.txt" || true
           wc -l "$RUNNER_TEMP/legacy-calls.txt"
           head -40 "$RUNNER_TEMP/legacy-calls.txt"
+          test ! -s "$RUNNER_TEMP/legacy-calls.txt"
           c++ -std=c++20 -DMKW_TRANSLATED_GUEST_REGION=1 -Iruntime/include ../boot-gx-test.cpp runtime/game/guest_region.cpp runtime/src/guest_region.cpp -o ../boot-gx-test
           ../boot-gx-test
           echo "Combined source experiment only; runtime ABI and full WASM compilation not verified."
@@ -186,7 +208,7 @@ jobs:
           export PATH="$DOTNET_ROOT:$PATH"
           dotnet build port/translator/src/Translator.Cli/Translator.Cli.csproj -c Release
           dotnet test port/translator/tests/Translator.Tests/Translator.Tests.csproj -c Release --filter "FullyQualifiedName~TranslatedBuildShardEmitterTests|FullyQualifiedName~ModDataPatchWriterTests|FullyQualifiedName~SdaAndGeneratorTests|FullyQualifiedName~GuestAddressTableTests" --logger "console;verbosity=normal"
-          echo "Selected combined source tests passed; remaining legacy calls and full runtime still unverified. No ROM used."
+          echo "Selected combined source tests passed; complete runtime compilation still unverified. No ROM used."
       - name: Diagnose failures against unmodified native source
         if: failure()
         shell: bash
