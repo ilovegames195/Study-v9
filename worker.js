@@ -35,6 +35,28 @@ async function accountRoute(request,env,url){
   const n=await auth(request,env);if(n)await env.GAME_ASSETS.delete(sessionKey(n));
   return sessionResponse({ok:true},"",0);
  }
+ if(url.pathname==="/api/account/change-password"){
+  const name=await auth(request,env);
+  if(!name)return fail("Please sign in.",401);
+  const cfg=config(env);
+  if(!cfg||!env.AUTH_LIMIT)return fail("Account setup is not complete.",503);
+  const ip=request.headers.get("CF-Connecting-IP")||"unknown";
+  if(!(await env.AUTH_LIMIT.limit({key:"ip:"+ip})).success||!(await env.AUTH_LIMIT.limit({key:"name:"+name})).success)return fail("Too many attempts. Try again in a minute.",429);
+  const length=Number(request.headers.get("Content-Length"));
+  if(length<1||length>4096||!request.headers.get("Content-Type")?.startsWith("application/json"))return fail("Invalid request.",400);
+  const body=await request.json();
+  const old=body.currentPassword,newPass=body.newPassword;
+  if(typeof old!=="string"||old.length<12||old.length>128||typeof newPass!=="string"||newPass.length<12||newPass.length>128||old===newPass)return fail("Choose a different password of 12–128 characters.",400);
+  const obj=await env.GAME_ASSETS.get(accountKey(name));
+  if(!obj)return fail("Account not found.",401);
+  const record=await obj.json();
+  if(!equal(record.hash,await passwordHash(old,record.salt,cfg.pepper)))return fail("Current password is incorrect.",401);
+  const salt=randomHex(16),hash=await passwordHash(newPass,salt,cfg.pepper);
+  const updated=await env.GAME_ASSETS.put(accountKey(name),JSON.stringify({salt,hash}),{onlyIf:{etagMatches:obj.etag}});
+  if(!updated)return fail("Account changed. Sign in again.",409);
+  await env.GAME_ASSETS.delete(sessionKey(name));
+  return sessionResponse({ok:true},"",0);
+ }
  if(!["/api/account/login","/api/account/register"].includes(url.pathname))return fail("Not found.",404);
  const cfg=config(env);if(!cfg||!env.AUTH_LIMIT)return fail("Account setup is not complete.",503);
  const ip=request.headers.get("CF-Connecting-IP")||"unknown";
@@ -148,7 +170,7 @@ async function terrarium(request,env,url){
 const html= String.raw`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Study-v9 | Private storage</title>
 <style>body{background:#10141e;color:#e7edf7;font:16px system-ui;margin:0}main{max-width:680px;margin:40px auto;padding:24px}a{color:#9ac5ff}section{background:#1b2333;border:1px solid #38455d;border-radius:14px;padding:22px;margin:20px 0}label{display:block;margin-top:14px}input,button{font:inherit;border-radius:7px;padding:10px;margin:5px 0;color:inherit;background:#10141e;border:1px solid #586783;max-width:100%;box-sizing:border-box}button{background:#244b80;cursor:pointer}button:disabled{opacity:.5}p{line-height:1.55}progress{width:100%}small{color:#aebbd1}</style>
 <main><a href="/">Back to Study-v9</a><h1>Private player storage</h1><p>Storage test for personal Terraria archives. Each player uses their own account and their own files. This does not launch the game yet.</p>
-<section><form id="login"><label for="player">Username</label><input id="player" name="username" required minlength="3" maxlength="32" pattern="[a-z0-9_\-]{3,32}" autocomplete="username"><label for="key">Password (12 characters minimum)</label><input id="key" name="password" type="password" required minlength="12" maxlength="128" autocomplete="current-password"><div id="inviteBox" hidden><label for="invite">One-time invitation code</label><input id="invite" autocomplete="off"></div><label><input id="remember" type="checkbox"> Remember me on this personal device</label><br><button id="submitLogin">Sign in</button> <button type="button" id="toggleRegister">Create account</button></form><p id="account"></p><button id="logout" hidden>Sign out</button></section>
+<section><form id="login"><label for="player">Username</label><input id="player" name="username" required minlength="3" maxlength="32" pattern="[a-z0-9_\-]{3,32}" autocomplete="username"><label for="key">Password (12 characters minimum)</label><input id="key" name="password" type="password" required minlength="12" maxlength="128" autocomplete="current-password"><div id="inviteBox" hidden><label for="invite">One-time invitation code</label><input id="invite" autocomplete="off"></div><label><input id="remember" type="checkbox"> Remember me on this personal device</label><br><button id="submitLogin">Sign in</button> <button type="button" id="toggleRegister">Create account</button></form><p id="account"></p><button id="logout" hidden>Sign out</button> <button id="changeToggle" type="button" hidden>Change password</button><form id="changeForm" hidden><label for="currentPassword">Current password</label><input id="currentPassword" type="password" autocomplete="current-password" required minlength="12" maxlength="128"><label for="newPassword">New password</label><input id="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"><label for="confirmPassword">Confirm new password</label><input id="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"><br><button id="changeSubmit">Save new password</button><p><small>Changing your password signs you out. Your stored files are not changed.</small></p></form></section>
 <section id="storage" hidden><h2>Terraria archive</h2><p>Use only your own legally obtained files where private backup is permitted. For now, test with a harmless .txt file. A new upload replaces the old one. Do not upload on two devices simultaneously.</p><input id="file" type="file" accept=".tar,.gz,.txt"><br><button id="upload">Upload personal archive</button> <button id="restore">Restore test file</button><p><small>Limit: 1 GiB per player. Restore saves a file; automatic game import is not implemented.</small></p><p id="archive"></p><p><a href="/games/terraria/">Open private Terraria test</a> (requires uploaded runtime and your own Content archive; separate personal browser profile).</p></section><progress id="progress" max="1" value="0"></progress><p id="status" role="status" aria-live="polite"></p></main>
 <script>
 const el=id=>document.getElementById(id);
@@ -160,17 +182,19 @@ async function api(path,options={}){
  if(!res.ok){const err=await res.json().catch(()=>({}));throw Error(err.error||"HTTP "+res.status)}
  return res;
 }
-function lock(v){busy=v;for(const id of ["upload","restore","logout"])el(id).disabled=v;el("submitLogin").disabled=v;el("toggleRegister").disabled=v}
+function lock(v){busy=v;for(const id of ["upload","restore","logout","changeToggle","changeSubmit"])el(id).disabled=v;el("submitLogin").disabled=v;el("toggleRegister").disabled=v}
 async function refresh(){const data=await (await api("")).json();account={name:data.player};el("archive").textContent=data.archive?"Stored: "+data.archive.name+" ("+data.archive.size+" bytes)":"No completed archive.";return data.archive}
 async function accountRequest(action,body={}){
  const r=await fetch("/api/account/"+action,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
  const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||"HTTP "+r.status);return data
 }
-function signedIn(){el("login").hidden=true;el("storage").hidden=false;el("logout").hidden=false;el("account").textContent="Signed in as "+account.name;message("Signed in.")}
-function signedOut(){account=null;el("storage").hidden=true;el("logout").hidden=true;el("login").hidden=false;el("account").textContent="";el("archive").textContent="";el("progress").value=0}
+function signedIn(){el("login").hidden=true;el("storage").hidden=false;el("logout").hidden=false;el("changeToggle").hidden=false;el("account").textContent="Signed in as "+account.name;message("Signed in.")}
+function signedOut(){account=null;el("storage").hidden=true;el("logout").hidden=true;el("changeToggle").hidden=true;el("changeForm").hidden=true;el("changeForm").reset();el("login").hidden=false;el("account").textContent="";el("archive").textContent="";el("progress").value=0}
 el("toggleRegister").onclick=()=>{register=!register;el("inviteBox").hidden=!register;el("invite").required=register;el("key").autocomplete=register?"new-password":"current-password";el("submitLogin").textContent=register?"Create account":"Sign in";el("toggleRegister").textContent=register?"Back to sign in":"Create account"};
 el("login").onsubmit=async e=>{e.preventDefault();if(busy)return;lock(true);try{const payload={name:el("player").value,password:el("key").value,invite:el("invite").value,remember:el("remember").checked};await accountRequest(register?"register":"login",payload);el("key").value="";el("invite").value="";await refresh();signedIn()}catch(e){message(e.message)}finally{lock(false)}};
 el("logout").onclick=async()=>{lock(true);try{await accountRequest("logout");signedOut();message("Signed out.")}catch(e){message(e.message)}finally{lock(false)}};
+el("changeToggle").onclick=()=>{el("changeForm").hidden=!el("changeForm").hidden;if(el("changeForm").hidden)el("changeForm").reset()};
+el("changeForm").onsubmit=async e=>{e.preventDefault();if(busy||!account)return;const currentPassword=el("currentPassword").value,newPassword=el("newPassword").value;if(newPassword!==el("confirmPassword").value){message("New passwords do not match.");return}lock(true);try{await accountRequest("change-password",{currentPassword,newPassword});signedOut();message("Password changed. Sign in with your new password.")}catch(e){message(e.message)}finally{el("changeForm").reset();lock(false)}};
 (async()=>{lock(true);try{await refresh();signedIn()}catch(e){signedOut()}finally{lock(false)}})();
 el("upload").onclick=async()=>{const f=el("file").files[0];if(!f||f.size<1||f.size>1073741824||!/^[a-zA-Z0-9_. -]{1,100}\.(tar|tar\.gz|txt)$/.test(f.name)){message("Choose a valid .txt, .tar or .tar.gz file under 1 GiB.");return}if(!confirm("Replace your stored archive with "+f.name+"?"))return;lock(true);el("progress").value=0;try{const id=crypto.randomUUID();await api("/begin",{method:"POST"});for(let start=0,i=0;start<f.size;start+=chunkSize,i++){await api("/chunk/"+i,{method:"PUT",headers:{"X-Upload-ID":id},body:f.slice(start,start+chunkSize)});el("progress").value=Math.min(1,(start+chunkSize)/f.size);message("Uploading "+Math.round(el("progress").value*100)+"%")}await api("/finish",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,size:f.size,name:f.name})});await refresh();message("Upload complete.")}catch(e){message(e.message)}finally{lock(false)}};
 el("restore").onclick=async()=>{if(!window.showSaveFilePicker){message("File save picker unavailable. Use a supported home browser.");return}lock(true);el("progress").value=0;let out;try{const target=await showSaveFilePicker({suggestedName:"restored-archive"});const m=await refresh();if(!m)throw Error("Nothing stored.");out=await target.createWritable();for(let i=0;i<m.count;i++){const r=await api("/chunk/"+i);const b=await r.arrayBuffer();if(b.byteLength!==Math.min(chunkSize,m.size-i*chunkSize))throw Error("Invalid chunk length");await out.write(b);el("progress").value=(i+1)/m.count}await out.close();out=null;message("Restore complete. This does not import the game.")}catch(e){if(out)await out.abort().catch(()=>{});message(e.message)}finally{lock(false)}};
@@ -178,7 +202,7 @@ el("restore").onclick=async()=>{if(!window.showSaveFilePicker){message("File sav
 function vaultPage(slot){
  const nav='<nav class="vault-nav"><a href="/vault">Terraria assets</a> · <a href="/vault/terraria-saves">Terraria save backups</a> · <a href="/vault/stardew">Stardew Valley storage</a></nav>';
  let page=html.replace('<h1>Private player storage</h1>','<h1>Private player storage</h1>'+nav);
- if(slot==="terraria")return page;
+ if(slot==="terraria")return page.replace("Storage test for personal Terraria archives. Each player uses their own account and their own files. This does not launch the game yet.","Personal Terraria asset storage. After uploading your own compatible Content archive, open the private game test below. Use a separate browser profile for each player.");
  const isSaves=slot==="terraria-saves";
  const title=isSaves?"Terraria save backups":"Stardew Valley personal archives";
  const desc=isSaves?"Back up your own exported character and world save archive. Restore it manually on a personal device; live save sync is not enabled.":"Private storage for a personal Stardew Valley archive. No Stardew browser runtime is connected yet.";
