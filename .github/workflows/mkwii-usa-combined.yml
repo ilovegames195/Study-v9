@@ -179,6 +179,23 @@ jobs:
                   assert n==count and ref.count(f"MKW_GUEST_FUNC({address})")==count,(path,address,n)
               p.write_text('#include "guest_function_imports.h"\n'+s)
           print("Migrated all eight previously inventoried direct calls across four files.")
+          # Hand-written registrations use PAL identities. Generated bulk records
+          # already carry region-specific addresses and must not be translated again.
+          p=Path("runtime/include/abi_bridge.h")
+          s=p.read_text()
+          assert s.count('#include "memory.h"')==1
+          s=s.replace('#include "memory.h"','#include "memory.h"\n#include "guest_abi/guest_region.h"')
+          for macro in ["_abi_trampoline_","_abi_native_trampoline_","_abi_native_trampoline_named_"]:
+              old=f"MKW_DETAIL_MAKE_UNIQUE({macro}, __COUNTER__)(address,"
+              assert s.count(old)==1,macro
+              s=s.replace(old,f"MKW_DETAIL_MAKE_UNIQUE({macro}, __COUNTER__)(::GuestRegion::Translate(address),")
+          assert s.count("target == 0x8023BD38u")==1
+          s=s.replace("target == 0x8023BD38u","::GuestRegion::Is<0x8023BD38u>(target)")
+          assert s.count("info->address != kOSLoadContextAddress")==1
+          s=s.replace("info->address != kOSLoadContextAddress","info->address != MKW_GADDR(801A1F58)")
+          p.write_text(s)
+          print("Regionalized hand-written registrations and two dispatch special cases; bulk registration unchanged.")
+
           # Make the regional definition available to translated object targets too.
           p=Path("runtime/cmake/PublicProducts.cmake")
           s=p.read_text()
@@ -220,8 +237,20 @@ jobs:
           ./emsdk activate 6.0.12
           source ./emsdk_env.sh
           cd "$RUNNER_TEMP/port"
-          # Use the upstream compile-only target, which excludes two TUs needing
-          # generated RuntimeConfig.h (abi_bridge.cpp and os_alarm.cpp).
+          # Compile the previously excluded files against explicit synthetic
+          # configuration values. This is not a real translated game configuration.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("generated/RuntimeConfig.h")
+          assert not p.exists()
+          p.parent.mkdir(parents=True,exist_ok=True)
+          p.write_text("#pragma once\n#include <cstdint>\nnamespace RuntimeConfig { inline constexpr uint32_t SDA1_BASE=0x80001000u; inline constexpr uint32_t SDA2_BASE=0x80002000u; }\n")
+          p=Path("runtime/CMakeLists.txt")
+          s=p.read_text()
+          old='        list(REMOVE_ITEM MKW_WEB_RUNTIME_AUDIT_SOURCES\n            "'+chr(36)+'{CMAKE_CURRENT_LIST_DIR}/src/abi_bridge.cpp"\n            "'+chr(36)+'{CMAKE_CURRENT_LIST_DIR}/src/hle/os/os_alarm.cpp")'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,"        # Include the two TUs using synthetic configuration for this compile audit."))
+          PY
           prebuilt_args=()
           archive=web/prebuilt/web-prebuilt.tar.xz
           if test -f "$archive" && test -f "$archive.sha256"; then
@@ -238,7 +267,7 @@ jobs:
           cmake --build "$RUNNER_TEMP/wasm-audit" --target mkw_web_runtime_compile --parallel 2
           # Compile the region definition as a real wasm object too.
           em++ -std=c++20 -DMKW_TRANSLATED_GUEST_REGION=1 -Iruntime/include -c runtime/game/guest_region.cpp -o "$RUNNER_TEMP/guest_region.wasm.o"
-          echo "Web runtime object audit passed. Excluded generated-config TUs, final linking and gameplay are not verified."
+          echo "Web runtime object audit with synthetic configuration passed. Real game translation, final linking and gameplay are not verified."
       - name: Diagnose failures against unmodified native source
         if: failure()
         shell: bash
