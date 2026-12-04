@@ -1,0 +1,97 @@
+name: Mario Kart Wii USA source adaptation
+on:
+  push:
+    branches: [mkwii-cloud-preflight]
+    paths: ['.github/workflows/mkwii-usa-source.yml']
+permissions:
+  contents: read
+jobs:
+  adapt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Fetch pinned public sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git init webcompiled
+          git -C webcompiled fetch --depth 1 https://github.com/dynamiteswag81/webcompiled.git b19270fb9c1590673528a52d34ce4afb780cbee5
+          git -C webcompiled checkout --detach FETCH_HEAD
+          git init wiicompiled
+          git -C wiicompiled fetch --depth 1 https://github.com/patchzyy/Wiicompiled.git 6b06f7303ae63a4d74c61e33a018f71ecd9dcf56
+          git -C wiicompiled checkout --detach FETCH_HEAD
+      - name: Prepare experimental USA build script
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil, re
+          upstream=Path("wiicompiled/projects/mkwii-ntsc-u")
+          web=Path("webcompiled")
+          shutil.copytree(upstream, web/"projects/mkwii-ntsc-u")
+          manifest=(upstream/"recomp.yml").read_text()
+          assert re.search(r"(?m)^  game_id: RMCE01$",manifest)
+          assert re.search(r"(?m)^  region: E$",manifest)
+          hashes=re.findall(r"(?m)^    sha256: ([0-9a-f]{64})$",manifest)
+          assert len(hashes)==2
+          assert (upstream/"MAP.txt").is_file()
+          script=(web/"web/build.sh").read_text()
+          def change(old,new):
+              global script
+              assert old in script, old
+              script=script.replace(old,new)
+          change("project=$workspace/projects/mkwii/recomp.yml","project=$workspace/projects/mkwii-ntsc-u/recomp.yml")
+          change("80d18895b39c63bd80f457398bfcbb91b7d16ac116a41a88967e954080155b05",hashes[0])
+          change("16d9d146112541fefea701ecb5bc1a496f9d50e4a752fbb5b6778e7c6399f67d",hashes[1])
+          change("--region P","--region E")
+          script=script.replace("RMCP01","RMCE01").replace("PAL","NTSC-U")
+          # Do not allow the experimental script to reuse any PAL translation or build a mod.
+          change('[[ -z "$retro_root" ]] || build_retro=1','[[ -z "$retro_root" ]] || fail "Retro Rewind disabled in USA prototype"\n((skip_translate == 0)) || fail "Cached translation disabled in USA prototype"')
+          (web/"web/build-usa-experimental.sh").write_text(script)
+          print("USA manifest, function map, clean hash verification and region arguments staged.")
+          print("This is a prototype only; native runtime region hooks are not ported.")
+          PY
+          bash -n webcompiled/web/build-usa-experimental.sh
+          echo "USA shell syntax passed"
+          echo "Region-sensitive runtime locations in browser fork (first 80):"
+          git -C webcompiled grep -n -E 'RMCP01|MKW_REGION|guest_region|0x805103B4' -- runtime | cut -c1-200 | head -80 || true
+          echo "Region-sensitive source differences:"
+          for f in runtime/game/guest_region.cpp runtime/include/guest_abi/guest_region.h runtime/src/guest_region.cpp; do
+            if test -f "wiicompiled/$f" && ! test -f "webcompiled/$f"; then echo "Missing in browser fork: $f"; fi
+          done
+      - name: Install required .NET 8 SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+          bash dotnet-install.sh --channel 8.0 --install-dir "$RUNNER_TEMP/dotnet8"
+          echo "$RUNNER_TEMP/dotnet8" >> "$GITHUB_PATH"
+          echo "DOTNET_ROOT=$RUNNER_TEMP/dotnet8" >> "$GITHUB_ENV"
+      - name: Build source-only translators
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          for repo in webcompiled wiicompiled; do
+            echo "Building $repo translator (no ROM)"
+            dotnet build "$repo/translator/src/Translator.Cli/Translator.Cli.csproj" -c Release
+          done
+      - name: Check Emscripten toolchain with original synthetic program
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git
+          cd emsdk
+          ./emsdk install 6.0.12
+          ./emsdk activate 6.0.12
+          source ./emsdk_env.sh
+          printf '#include <stdio.h>\nint main(void){puts("WASM smoke test");return 0;}\n' > "$RUNNER_TEMP/smoke.c"
+          emcc "$RUNNER_TEMP/smoke.c" -O2 -o "$RUNNER_TEMP/smoke.js"
+          node "$RUNNER_TEMP/smoke.js"
+          df -h "$RUNNER_TEMP"
+          echo "No ROM, keys, generated game code, or game assets used. No artifacts published."
