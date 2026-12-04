@@ -1,0 +1,80 @@
+name: Mario Kart Wii regional runtime merge test
+on:
+  push:
+    branches: [mkwii-cloud-preflight]
+    paths: ['.github/workflows/mkwii-region-runtime.yml']
+permissions:
+  contents: read
+jobs:
+  merge-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Fetch pinned source histories and attempt three-way merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git init combined
+          cd combined
+          git fetch --no-tags --filter=blob:none https://github.com/dynamiteswag81/webcompiled.git b19270fb9c1590673528a52d34ce4afb780cbee5
+          git branch browser FETCH_HEAD
+          git fetch --no-tags --filter=blob:none https://github.com/patchzyy/Wiicompiled.git 6b06f7303ae63a4d74c61e33a018f71ecd9dcf56
+          git branch native FETCH_HEAD
+          base=$(git merge-base browser native)
+          echo "Shared base: $base"
+          echo "Native changes since fork:"
+          git diff --stat "$base" native -- runtime translator projects | tail -35
+          git checkout browser
+          git config user.name 'Source compatibility test'
+          git config user.email 'test@example.invalid'
+          if git merge --no-commit --no-ff native; then
+            echo "MERGE_CLEAN=true" >> "$GITHUB_ENV"
+            echo "Three-way merge successful (not published)"
+          else
+            echo "MERGE_CLEAN=false" >> "$GITHUB_ENV"
+            echo "Conflicting paths (require manual integration):"
+            git diff --name-only --diff-filter=U
+            echo "Conflict summary:"
+            git diff --stat --diff-filter=U
+          fi
+      - name: Compile actual regional mapping and test USA facts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/combined"
+          # Test the regional component independently even if the full merge conflicts.
+          git worktree add --detach "$RUNNER_TEMP/native-region-test" native
+          cd "$RUNNER_TEMP/native-region-test"
+          cat > "$RUNNER_TEMP/region-test.cpp" <<'CPP'
+          #include "guest_abi/guest_region.h"
+          #include <cassert>
+          #include <cstring>
+          #include <cstdio>
+          int main() {
+            using namespace GuestRegion;
+            assert(Current() == Id::NtscU);
+            assert(std::strcmp(CurrentFacts().gameId, "RMCE01") == 0);
+            assert(CurrentFacts().letter == 'E');
+            assert(CurrentFacts().viTvFormat == 0);
+            assert(Map(0x80004000u, Id::NtscU).found);
+            assert(Map(0x80004000u, Id::NtscU).address == 0x80004000u);
+            assert(Map(0x8000808cu, Id::NtscU).address == 0x8000804cu);
+            assert(Translate(0x8000808cu) == 0x8000804cu);
+            std::printf("USA runtime mapping tests passed: %s\n", CurrentFacts().gameId);
+          }
+          CPP
+          c++ -std=c++20 -DMKW_TRANSLATED_GUEST_REGION=1 -Iruntime/include "$RUNNER_TEMP/region-test.cpp" runtime/game/guest_region.cpp runtime/src/guest_region.cpp -o "$RUNNER_TEMP/region-test"
+          "$RUNNER_TEMP/region-test"
+      - name: Inspect merged build interface
+        if: env.MERGE_CLEAN == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/combined"
+          bash -n web/build.sh
+          test -f projects/mkwii-ntsc-u/recomp.yml
+          test -f runtime/include/guest_abi/guest_versions.inc
+          echo "Regional definitions in merged build:"
+          git grep -n 'MKW_TRANSLATED_GUEST_REGION' -- runtime translator | cut -c1-220 | head -60 || true
+          echo "Source-only check; no ROM or game output."
