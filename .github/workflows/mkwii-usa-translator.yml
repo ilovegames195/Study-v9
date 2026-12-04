@@ -31,7 +31,17 @@ jobs:
           # together, then replay the browser-only translator changes.
           git diff --binary "$base" browser-source -- translator Launcher/WiiCompiled.Setup.Common > "$RUNNER_TEMP/browser-translator.patch"
           git restore --source=native-source --staged --worktree -- translator Launcher/WiiCompiled.Setup.Common
-          git restore --source=native-source --staged --worktree -- projects/mkwii-ntsc-u
+          # Regional regression tests require the matching PAL, USA and Japan maps.
+          git restore --source=native-source --staged --worktree -- projects/mkwii projects/mkwii-ntsc-u projects/mkwii-ntsc-j
+          # Bring in the actual shared regional lookup table and mapping implementation.
+          git restore --source=native-source --staged --worktree -- runtime/include/guest_abi/guest_versions.inc runtime/include/guest_abi/guest_region.h runtime/game/guest_region.cpp runtime/src/guest_region.cpp
+          for region in mkwii mkwii-ntsc-u mkwii-ntsc-j; do
+            test -s "projects/$region/MAP.txt"
+          done
+          for region in mkwii-ntsc-u mkwii-ntsc-j; do
+            test -s "projects/$region/data_addresses.txt"
+          done
+          test -s runtime/include/guest_abi/guest_versions.inc
           # The upstream test csproj links Linux launcher sources directly.
           git restore --source=native-source --staged --worktree -- Launcher/WiiCompiled.Setup.Linux
           test -f Launcher/WiiCompiled.Setup.Linux/InstallStages.cs
@@ -71,3 +81,18 @@ jobs:
           dotnet build port/translator/src/Translator.Cli/Translator.Cli.csproj -c Release
           dotnet test port/translator/tests/Translator.Tests/Translator.Tests.csproj -c Release --filter "FullyQualifiedName~TranslatedBuildShardEmitterTests|FullyQualifiedName~ModDataPatchWriterTests|FullyQualifiedName~SdaAndGeneratorTests|FullyQualifiedName~GuestAddressTableTests" --logger "console;verbosity=normal"
           echo "Combined translator compiled and selected tests passed. No ROM used; no game build produced."
+      - name: Diagnose failures against unmodified native source
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/port"
+          git worktree add --detach "$RUNNER_TEMP/native-baseline" native-source
+          export DOTNET_ROOT="$RUNNER_TEMP/dotnet8"
+          export PATH="$DOTNET_ROOT:$PATH"
+          if test -x "$DOTNET_ROOT/dotnet"; then
+            echo "Native baseline only; this does not validate the browser runtime."
+            dotnet test "$RUNNER_TEMP/native-baseline/translator/tests/Translator.Tests/Translator.Tests.csproj" -c Release --filter "FullyQualifiedName~GuestAddressTableTests" --logger "console;verbosity=normal"
+          else
+            echo "SDK missing; baseline not run."
+          fi
