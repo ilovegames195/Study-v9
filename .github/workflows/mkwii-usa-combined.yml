@@ -214,6 +214,47 @@ jobs:
           c++ -std=c++20 -DMKW_TRANSLATED_GUEST_REGION=1 -Iruntime/include ../boot-gx-test.cpp runtime/game/guest_region.cpp runtime/src/guest_region.cpp -o ../boot-gx-test
           ../boot-gx-test
           echo "Combined source experiment only; runtime ABI and full WASM compilation not verified."
+      - name: Prepare USA-only build entry point in the combined source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/port"
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          manifest=Path("projects/mkwii-ntsc-u/recomp.yml").read_text()
+          assert re.search(r"(?m)^  game_id: RMCE01$",manifest)
+          assert re.search(r"(?m)^  region: E$",manifest)
+          hashes=re.findall(r"(?m)^    sha256: ([a-f0-9]{64})$",manifest)
+          assert len(hashes)==2
+          s=Path("web/build.sh").read_text()
+          def change(old,new):
+              global s
+              assert s.count(old)==1, old
+              s=s.replace(old,new)
+          change("project=$workspace/projects/mkwii/recomp.yml","project=$workspace/projects/mkwii-ntsc-u/recomp.yml")
+          change("EXPECTED_DOL_SHA256=80d18895b39c63bd80f457398bfcbb91b7d16ac116a41a88967e954080155b05","EXPECTED_DOL_SHA256="+hashes[0])
+          change("EXPECTED_REL_SHA256=16d9d146112541fefea701ecb5bc1a496f9d50e4a752fbb5b6778e7c6399f67d","EXPECTED_REL_SHA256="+hashes[1])
+          assert s.count("--region P")==2
+          s=s.replace("--region P","--region E").replace("RMCP01","RMCE01").replace("PAL","NTSC-U")
+          change('[[ -n "$disc_image" ]] || { usage >&2; fail "a disc image path is required"; }','((skip_translate == 0)) || fail "Cached translation disabled in USA experiment"\n[[ -z "$retro_rewind_dir" ]] || fail "Retro Rewind disabled in USA experiment"\n[[ -n "$disc_image" ]] || { usage >&2; fail "a disc image path is required"; }')
+          change('out_dir="$workspace/web/dist"','out_dir="$workspace/web/dist-usa"')
+          change('build_dir="$workspace/web/build"','build_dir="$workspace/web/build-usa"')
+          change('Usage: web/build.sh DISC_IMAGE_OR_DIR [options]','Usage: web/build-usa-experimental.sh DISC_IMAGE_OR_DIR [options]')
+          s=s.replace("  --skip-translate      Reuse the existing generated/ translation (skips translate-recursive and\n                        emit-base-manifest; generate-data-init and emit-build-shards still run)","  --skip-translate      Disabled in this USA experiment")
+          p=Path("web/build-usa-experimental.sh")
+          p.write_text(s)
+          print("Combined USA build entry point prepared with clean-input validation.")
+          PY
+          bash -n web/build-usa-experimental.sh
+          bash web/build-usa-experimental.sh --help
+          if bash web/build-usa-experimental.sh --skip-translate; then
+            echo "Unexpected cached translation acceptance"; exit 1
+          fi
+          if bash web/build-usa-experimental.sh --retro-rewind dummy; then
+            echo "Unexpected mod acceptance"; exit 1
+          fi
+          echo "Build entry point syntax and argument checks passed. No game compilation attempted."
       - name: Build combined translator
         shell: bash
         run: |
