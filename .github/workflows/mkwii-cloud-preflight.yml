@@ -1,0 +1,42 @@
+name: Mario Kart Wii cloud preflight
+on:
+  push:
+    branches: [mkwii-cloud-preflight]
+    paths: ['.github/workflows/mkwii-cloud-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  source-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check runner storage and tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP"
+          echo "Available bytes:"
+          df -B1 --output=avail "$RUNNER_TEMP" | tail -1
+          for tool in git python3 cmake ninja dotnet emcc; do
+            if command -v "$tool" >/dev/null; then
+              echo "$tool available"
+              "$tool" --version | head -n 2 || true
+            else
+              echo "$tool not installed"
+            fi
+          done
+      - name: Compare public source region configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 --filter=blob:none --no-checkout https://github.com/dynamiteswag81/webcompiled.git webcompiled
+          git clone --depth 1 --filter=blob:none --no-checkout https://github.com/patchzyy/Wiicompiled.git wiicompiled
+          for repo in webcompiled wiicompiled; do
+            echo "=== $repo ==="
+            git -C "$repo" rev-parse HEAD
+            git -C "$repo" ls-tree -r --name-only HEAD | grep -Ei '(^projects/.*\.ya?ml$|region|rmce01|build\.sh$|\.csproj$)' | head -n 100 || true
+            git -C "$repo" show HEAD:README.md | grep -Ei 'RMCP01|RMCE01|RMCJ01|free disk space' | head -n 20 || true
+          done
+          df -h "$RUNNER_TEMP"
+          echo "Source-only check complete; no game assets, compiled game output, or artifacts uploaded."
