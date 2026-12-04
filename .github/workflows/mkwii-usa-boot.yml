@@ -1,0 +1,92 @@
+name: Mario Kart Wii USA boot and graphics adaptation
+on:
+  push:
+    branches: [mkwii-cloud-preflight]
+    paths: ['.github/workflows/mkwii-usa-boot.yml']
+permissions:
+  contents: read
+jobs:
+  boot-region:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Apply reviewed regional boot and graphics source edits
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git init port
+          cd port
+          git fetch --depth 1 --no-tags https://github.com/dynamiteswag81/webcompiled.git b19270fb9c1590673528a52d34ce4afb780cbee5
+          git checkout --detach FETCH_HEAD
+          git fetch --depth 1 --no-tags https://github.com/patchzyy/Wiicompiled.git 6b06f7303ae63a4d74c61e33a018f71ecd9dcf56
+          git branch regional-source FETCH_HEAD
+          git restore --source=regional-source --staged --worktree -- runtime/include/guest_abi/guest_versions.inc runtime/include/guest_abi/guest_region.h runtime/game/guest_region.cpp runtime/src/guest_region.cpp
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          addresses=set()
+          def replace(s,old,new):
+              assert s.count(old)==1, f"Unexpected source for {old}"
+              return s.replace(old,new)
+          def use_region(s):
+              return replace(s,'#include "abi_bridge.h"','#include "abi_bridge.h"\n#include "guest_abi/guest_region.h"')
+          p=Path("runtime/src/system_bridge.cpp")
+          s=use_region(p.read_text())
+          for name,a in [("dolCtorStart","80244DE0"),("dolCtorEnd","80244EA0"),("ctorStart","8088f400"),("ctorEnd","8088f704")]:
+              s=replace(s,f"const uint32_t {name} = 0x{a};",f"const uint32_t {name} = MKW_GADDR({a});")
+              addresses.add(a.upper())
+          s=replace(s,"constexpr uint32_t kMem1ArenaLoDefault = 0x80399180u;","const uint32_t kMem1ArenaLoDefault = ::GuestRegion::CurrentFacts().mem1ArenaLo;")
+          assert s.count("0x524D4350u")==3
+          s=s.replace("0x524D4350u","::GuestRegion::CurrentFacts().gameCode").replace(" // RMCP\n","\n").replace("  // RMCP\n","\n")
+          p.write_text(s)
+          p=Path("runtime/src/hle/os/os_init.cpp")
+          s=use_region(p.read_text())
+          s=replace(s,'// VIGetTvFormat (0x801bacd8): CRITICAL, must return 1 (VI_PAL) not 0, or PAL builds\n// misbehave/panic.','// VIGetTvFormat must report the translated game region, including NTSC-U.')
+          s=replace(s,'RT_LOG_INFO(RT_TAG_OS) << "HLE_VIGetTvFormat_801bacd8 called: returning VI_PAL (1)" << std::endl;\n    return 1;','RT_LOG_INFO(RT_TAG_OS) << "HLE_VIGetTvFormat_801bacd8 called: returning " << ::GuestRegion::CurrentFacts().viTvFormat << std::endl;\n    return ::GuestRegion::CurrentFacts().viTvFormat;')
+          p.write_text(s)
+          p=Path("runtime/src/hle/gx/gx_init.cpp")
+          s=p.read_text()
+          s='#include "guest_abi/guest_region.h"\n'+s
+          # Only the twelve reviewed regional address constants in the matching upstream GX implementation.
+          names=["kFifoObjAddr","kGXDataAddr","kCpInterruptHandlerAddr","kGxCurrentThreadPtrAddr","kGxThreadQueueAddr","kCpuFifoObjAddr","kGpFifoObjAddr","kFifoWrapFlagAddr","kFifoWrapFlag2Addr","kPeTokenHandlerAddr","kPeFinishHandlerAddr","kPeThreadQueueAddr"]
+          for name in names:
+              pattern=rf"constexpr uint32_t {name} = 0x([0-9A-Fa-f]{{8}})u?;"
+              m=re.search(pattern,s)
+              assert m, name
+              a=m.group(1)
+              s,n=re.subn(pattern,lambda _:f"const uint32_t {name} = MKW_GADDR({a});",s)
+              assert n==1
+              addresses.add(a.upper())
+          # Regionalize the matching FIFO storage operands, not unrelated hardware addresses.
+          for a in ["80344110","80344094","803440AC","80344090","80344098","803440A4","803440A8","80344710"]:
+              s,n=re.subn(rf"\b0x{a}u?\b",f"MKW_GADDR({a})",s,flags=re.I)
+              assert n>0, a
+              addresses.add(a)
+          p.write_text(s)
+          p=Path("runtime/cmake/PublicProducts.cmake")
+          s=p.read_text()
+          s=replace(s,"function(mkw_configure_product target)\n","function(mkw_configure_product target)\n    if(NOT DEFINED MKW_TRANSLATED_GUEST_REGION)\n        message(FATAL_ERROR \"Regional shard manifest missing; re-run the regional translator.\")\n    endif()\n    target_sources(\u0024{target} PRIVATE \"\u0024{MKW_RUNTIME_SOURCE_DIR}/game/guest_region.cpp\")\n    target_compile_definitions(\u0024{target} PRIVATE MKW_TRANSLATED_GUEST_REGION=\u0024{MKW_TRANSLATED_GUEST_REGION})\n")
+          p.write_text(s)
+          # Build a small independent executable that exercises every newly mapped address.
+          lines=['#include "guest_abi/guest_region.h"','#include <cassert>','#include <cstring>','#include <cstdio>','int main(){','using namespace GuestRegion;','assert(Current()==Id::NtscU);','assert(std::strcmp(CurrentFacts().gameId,"RMCE01")==0);','assert(CurrentFacts().viTvFormat==0);','assert(CurrentFacts().mem1ArenaLo==0x80394E00u);']
+          for a in sorted(addresses):
+              lines.append(f'assert(Map(0x{a}u, Id::NtscU).found); assert(MKW_GADDR({a})==Map(0x{a}u,Id::NtscU).address);')
+          lines+=['std::puts("All reviewed boot and GX regional address mappings passed");','}']
+          Path("../boot-gx-test.cpp").write_text("\n".join(lines)+"\n")
+          print(f"Adapted {len(addresses)} distinct address identities in browser boot/GX sources.")
+          PY
+          git diff --check
+          git diff --stat
+          # The complete browser ABI has not been migrated; this does not build the game.
+          echo "Unmigrated direct guest calls are still present:"
+          git grep -n -E 'func_[0-9A-Fa-f]{8}\(' -- runtime/src/hle/os/os_init.cpp || true
+          echo "Runtime code changes are reproducible from this workflow; no game files used."
+      - name: Compile and verify actual regional table for edited addresses
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/port"
+          c++ -std=c++20 -DMKW_TRANSLATED_GUEST_REGION=1 -Iruntime/include ../boot-gx-test.cpp runtime/game/guest_region.cpp runtime/src/guest_region.cpp -o ../boot-gx-test
+          ../boot-gx-test
+          echo "Scope: source edits plus isolated regional mapping test only; no full runtime or gameplay validation."
