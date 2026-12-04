@@ -1,0 +1,55 @@
+name: Mario Kart Wii USA translator integration
+on:
+  push:
+    branches: [mkwii-cloud-preflight]
+    paths: ['.github/workflows/mkwii-usa-translator.yml']
+permissions:
+  contents: read
+jobs:
+  translator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Integrate regional translator while retaining browser runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git init port
+          cd port
+          git remote add browser https://github.com/dynamiteswag81/webcompiled.git
+          git remote add native https://github.com/patchzyy/Wiicompiled.git
+          git fetch --no-tags browser b19270fb9c1590673528a52d34ce4afb780cbee5
+          git branch browser-source FETCH_HEAD
+          git fetch --no-tags native 6b06f7303ae63a4d74c61e33a018f71ecd9dcf56
+          git branch native-source FETCH_HEAD
+          git checkout --detach browser-source
+          base=$(git merge-base browser-source native-source)
+          echo "Browser-only translator/build changes since common base:"
+          git diff --stat "$base" browser-source -- translator Launcher/WiiCompiled.Setup.Common
+          # Start from the complete newer translator to bring its ABI-related prerequisites
+          # together, then replay the browser-only translator changes.
+          git diff --binary "$base" browser-source -- translator Launcher/WiiCompiled.Setup.Common > "$RUNNER_TEMP/browser-translator.patch"
+          git restore --source=native-source --staged --worktree -- translator Launcher/WiiCompiled.Setup.Common
+          git restore --source=native-source --staged --worktree -- projects/mkwii-ntsc-u
+          if test -s "$RUNNER_TEMP/browser-translator.patch"; then
+            if ! git apply --3way --index "$RUNNER_TEMP/browser-translator.patch"; then
+              echo "Browser-specific translator patch conflicts:"
+              git diff --name-only --diff-filter=U
+              git diff --cc -- translator | head -c 22000 || true
+              exit 1
+            fi
+          fi
+          test -f projects/mkwii-ntsc-u/recomp.yml
+          echo "Combined translator source prepared; game runtime not integrated."
+      - name: Build combined translator
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+          bash dotnet-install.sh --channel 8.0 --install-dir "$RUNNER_TEMP/dotnet8"
+          export DOTNET_ROOT="$RUNNER_TEMP/dotnet8"
+          export PATH="$DOTNET_ROOT:$PATH"
+          dotnet build port/translator/src/Translator.Cli/Translator.Cli.csproj -c Release
+          echo "Combined translator compiled. No ROM used; no game build produced."
