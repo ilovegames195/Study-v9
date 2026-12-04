@@ -34,10 +34,24 @@ jobs:
           git restore --source=native-source --staged --worktree -- projects/mkwii-ntsc-u
           if test -s "$RUNNER_TEMP/browser-translator.patch"; then
             if ! git apply --3way --index "$RUNNER_TEMP/browser-translator.patch"; then
-              echo "Browser-specific translator patch conflicts:"
-              git diff --name-only --diff-filter=U
-              git diff --cc -- translator | head -c 22000 || true
-              exit 1
+              # Resolve only the exact reviewed conflict; fail closed for any other change.
+              expected=translator/src/Translator.Core/Build/TranslatedBuildShardEmitter.cs
+              test "$(git diff --name-only --diff-filter=U)" = "$expected"
+              python3 - "$expected" <<'PY'
+          import pathlib, sys, re
+          p=pathlib.Path(sys.argv[1])
+          s=p.read_text()
+          pattern=r'(?m)^<<<<<<< ours\n        if \(string\.IsNullOrWhiteSpace\(cppDirectory\) \|\| !TrackedFs\.DirectoryExists\(cppDirectory\)\) return Array\.Empty<string>\(\);\n        var functionPaths = modRecords\.Select\(static record => record\.SourcePath\)\.ToHashSet\(StringComparer\.OrdinalIgnoreCase\);\n        return TrackedFs\.EnumerateFiles\(cppDirectory, "\*\.\*", SearchOption\.AllDirectories\)\n=======\n        if \(string\.IsNullOrWhiteSpace\(cppDirectory\) \|\| !Directory\.Exists\(cppDirectory\)\) return Array\.Empty<string>\(\);\n        return Directory\.EnumerateFiles\(cppDirectory, "\*\.\*", SearchOption\.AllDirectories\)\n>>>>>>> theirs\n'
+          replacement='        if (string.IsNullOrWhiteSpace(cppDirectory) || !TrackedFs.DirectoryExists(cppDirectory)) return Array.Empty<string>();\n        return TrackedFs.EnumerateFiles(cppDirectory, "*.*", SearchOption.AllDirectories)\n'
+          s,n=re.subn(pattern,lambda _:replacement,s)
+          assert n==1, "Unexpected conflict content; manual review required"
+          assert '<<<<<<<' not in s and '>>>>>>>' not in s
+          assert 'DiscoverRetroExtraSources(string? cppDirectory, IReadOnlySet<string> functionPaths)' in s
+          p.write_text(s)
+          print("Resolved reviewed conflict: browser helper with upstream tracked filesystem")
+          PY
+              git add "$expected"
+              test -z "$(git diff --name-only --diff-filter=U)"
             fi
           fi
           test -f projects/mkwii-ntsc-u/recomp.yml
@@ -52,4 +66,5 @@ jobs:
           export DOTNET_ROOT="$RUNNER_TEMP/dotnet8"
           export PATH="$DOTNET_ROOT:$PATH"
           dotnet build port/translator/src/Translator.Cli/Translator.Cli.csproj -c Release
-          echo "Combined translator compiled. No ROM used; no game build produced."
+          dotnet test port/translator/tests/Translator.Tests/Translator.Tests.csproj -c Release --filter "FullyQualifiedName~TranslatedBuildShardEmitterTests|FullyQualifiedName~ModDataPatchWriterTests|FullyQualifiedName~SdaAndGeneratorTests|FullyQualifiedName~GuestAddressTableTests" --logger "console;verbosity=normal"
+          echo "Combined translator compiled and selected tests passed. No ROM used; no game build produced."
