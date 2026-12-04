@@ -12,5 +12,15 @@
       "bucket_name": "study-v9-assets"
     }
   ],
-  "workers_dev": true
+  "workers_dev": true,
+  "ratelimits": [
+    {
+      "name": "AUTH_LIMIT",
+      "namespace_id": "982617",
+      "simple": {
+        "limit": 6,
+        "period": 60
+      }
+    }
+  ]
 }
