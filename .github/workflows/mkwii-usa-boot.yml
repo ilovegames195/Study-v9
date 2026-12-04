@@ -38,7 +38,9 @@ jobs:
               addresses.add(a.upper())
           s=replace(s,"constexpr uint32_t kMem1ArenaLoDefault = 0x80399180u;","const uint32_t kMem1ArenaLoDefault = ::GuestRegion::CurrentFacts().mem1ArenaLo;")
           assert s.count("0x524D4350u")==3
-          s=s.replace("0x524D4350u","::GuestRegion::CurrentFacts().gameCode").replace(" // RMCP\n","\n").replace("  // RMCP\n","\n")
+          s=s.replace("0x524D4350u","::GuestRegion::CurrentFacts().gameCode")
+          s,n=re.subn(r"[ \t]+// RMCP[ \t]*$", "", s, flags=re.M)
+          assert n==3, "Unexpected regional game-code comment count"
           p.write_text(s)
           p=Path("runtime/src/hle/os/os_init.cpp")
           s=use_region(p.read_text())
