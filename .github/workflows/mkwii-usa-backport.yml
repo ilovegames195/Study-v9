@@ -1,0 +1,58 @@
+name: Mario Kart Wii targeted USA backport
+on:
+  push:
+    branches: [mkwii-cloud-preflight]
+    paths: ['.github/workflows/mkwii-usa-backport.yml']
+permissions:
+  contents: read
+jobs:
+  targeted-backport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Apply only the upstream regional changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git init port
+          cd port
+          git remote add browser https://github.com/dynamiteswag81/webcompiled.git
+          git remote add native https://github.com/patchzyy/Wiicompiled.git
+          git fetch --no-tags browser b19270fb9c1590673528a52d34ce4afb780cbee5
+          git checkout --detach FETCH_HEAD
+          git fetch --no-tags native refs/pull/326/head:refs/heads/region-pr
+          test "$(git rev-parse region-pr)" = "4e73a5161618892d844fcbf09589d03c93b1422a"
+          git cat-file -e ad95c5c7da5a975647086fa3e11f230f1a1089a5^{commit} || git fetch --no-tags native ad95c5c7da5a975647086fa3e11f230f1a1089a5
+          git diff --binary ad95c5c7da5a975647086fa3e11f230f1a1089a5 region-pr -- projects runtime translator > "$RUNNER_TEMP/regional.patch"
+          echo "Applying targeted regional patch (no native graphics-library replacement):"
+          git apply --stat "$RUNNER_TEMP/regional.patch" | tail -4
+          if ! git apply --3way --index "$RUNNER_TEMP/regional.patch"; then
+            echo "Targeted backport still requires manual conflict resolution:"
+            git diff --name-only --diff-filter=U
+            echo "Conflict count:"
+            git diff --name-only --diff-filter=U | wc -l
+            exit 1
+          fi
+          git config user.name "Source test"
+          git config user.email "test@example.invalid"
+          git commit -m "Experimental targeted regional backport"
+          git fetch --no-tags native refs/pull/328/head:refs/heads/range-pr
+          test "$(git rev-parse range-pr)" = "2d7fe7450c41dc8d723415e9b535fba62938ca36"
+          git cat-file -e 0ae0d6391c20df78227767fc3ba3659504263cda^{commit} || git fetch --no-tags native 0ae0d6391c20df78227767fc3ba3659504263cda
+          git diff --binary 0ae0d6391c20df78227767fc3ba3659504263cda range-pr -- projects runtime translator > "$RUNNER_TEMP/ranges.patch"
+          git apply --3way --index "$RUNNER_TEMP/ranges.patch" || { git diff --name-only --diff-filter=U; exit 1; }
+          test -f projects/mkwii-ntsc-u/recomp.yml
+          test -f runtime/include/guest_abi/guest_region.h
+          echo "Targeted source changes applied; full game runtime not yet verified."
+      - name: Build regional translator
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+          bash dotnet-install.sh --channel 8.0 --install-dir "$RUNNER_TEMP/dotnet8"
+          export DOTNET_ROOT="$RUNNER_TEMP/dotnet8"
+          export PATH="$DOTNET_ROOT:$PATH"
+          dotnet build port/translator/src/Translator.Cli/Translator.Cli.csproj -c Release
+          echo "No ROM or game output used."
