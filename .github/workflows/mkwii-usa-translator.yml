@@ -32,6 +32,9 @@ jobs:
           git diff --binary "$base" browser-source -- translator Launcher/WiiCompiled.Setup.Common > "$RUNNER_TEMP/browser-translator.patch"
           git restore --source=native-source --staged --worktree -- translator Launcher/WiiCompiled.Setup.Common
           git restore --source=native-source --staged --worktree -- projects/mkwii-ntsc-u
+          # The upstream test csproj links Linux launcher sources directly.
+          git restore --source=native-source --staged --worktree -- Launcher/WiiCompiled.Setup.Linux
+          test -f Launcher/WiiCompiled.Setup.Linux/InstallStages.cs
           if test -s "$RUNNER_TEMP/browser-translator.patch"; then
             if ! git apply --3way --index "$RUNNER_TEMP/browser-translator.patch"; then
               # Resolve only the exact reviewed conflict; fail closed for any other change.
