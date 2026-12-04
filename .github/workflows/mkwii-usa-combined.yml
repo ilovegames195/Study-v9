@@ -1,4 +1,4 @@
-name: Mario Kart Wii combined regional source test
+name: Mario Kart Wii combined regional source and WASM audit
 on:
   push:
     branches: [mkwii-cloud-preflight]
@@ -8,7 +8,7 @@ permissions:
 jobs:
   translator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - name: Integrate regional translator while retaining browser runtime
         shell: bash
@@ -209,6 +209,36 @@ jobs:
           dotnet build port/translator/src/Translator.Cli/Translator.Cli.csproj -c Release
           dotnet test port/translator/tests/Translator.Tests/Translator.Tests.csproj -c Release --filter "FullyQualifiedName~TranslatedBuildShardEmitterTests|FullyQualifiedName~ModDataPatchWriterTests|FullyQualifiedName~SdaAndGeneratorTests|FullyQualifiedName~GuestAddressTableTests" --logger "console;verbosity=normal"
           echo "Selected combined source tests passed; complete runtime compilation still unverified. No ROM used."
+      - name: Compile adapted browser runtime with Emscripten (no game data)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git
+          cd emsdk
+          ./emsdk install 6.0.12
+          ./emsdk activate 6.0.12
+          source ./emsdk_env.sh
+          cd "$RUNNER_TEMP/port"
+          # Use the upstream compile-only target, which excludes two TUs needing
+          # generated RuntimeConfig.h (abi_bridge.cpp and os_alarm.cpp).
+          prebuilt_args=()
+          archive=web/prebuilt/web-prebuilt.tar.xz
+          if test -f "$archive" && test -f "$archive.sha256"; then
+            expected=$(awk 'NR==1{print $1}' "$archive.sha256")
+            actual=$(sha256sum "$archive" | awk '{print $1}')
+            if test "$actual" = "$expected"; then
+              tar -xJf "$archive" -C "$RUNNER_TEMP"
+              prebuilt_args=(-DMKW_WEB_PREBUILT_DIR="$RUNNER_TEMP/web-prebuilt")
+            else
+              echo "Prebuilt archive unavailable or hash mismatch; using source dependencies."
+            fi
+          fi
+          emcmake cmake -S runtime -B "$RUNNER_TEMP/wasm-audit" -G Ninja -DCMAKE_BUILD_TYPE=Release -DMKW_BUILD_PRODUCTS=OFF "${prebuilt_args[@]}"
+          cmake --build "$RUNNER_TEMP/wasm-audit" --target mkw_web_runtime_compile --parallel 2
+          # Compile the region definition as a real wasm object too.
+          em++ -std=c++20 -DMKW_TRANSLATED_GUEST_REGION=1 -Iruntime/include -c runtime/game/guest_region.cpp -o "$RUNNER_TEMP/guest_region.wasm.o"
+          echo "Web runtime object audit passed. Excluded generated-config TUs, final linking and gameplay are not verified."
       - name: Diagnose failures against unmodified native source
         if: failure()
         shell: bash
