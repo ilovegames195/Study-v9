@@ -9,7 +9,9 @@
       "/games/terraria/*",
       "/vault",
       "/api/*",
-      "/vault/*"
+      "/vault/*",
+      "/games/mkwii",
+      "/games/mkwii/*"
     ]
   },
   "main": "./worker.js",
@@ -17,6 +19,10 @@
     {
       "binding": "GAME_ASSETS",
       "bucket_name": "study-v9-assets"
+    },
+    {
+      "binding": "MKWII_ASSETS",
+      "bucket_name": "mkwii-private-assets"
     }
   ],
   "workers_dev": true,
