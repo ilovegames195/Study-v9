@@ -11,7 +11,9 @@
       "/api/*",
       "/vault/*",
       "/games/mkwii",
-      "/games/mkwii/*"
+      "/games/mkwii/*",
+      "/games/mario-galaxy",
+      "/games/mario-galaxy/*"
     ]
   },
   "main": "./worker.js",
