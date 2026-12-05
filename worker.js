@@ -167,11 +167,59 @@ async function terrarium(request,env,url){
  const headers={...safeHeaders,"Content-Type":type,"Content-Length":String(entry.length),"Cross-Origin-Opener-Policy":"same-origin","Cross-Origin-Embedder-Policy":"require-corp","Cross-Origin-Resource-Policy":"same-origin"};
  return new Response(request.method==="HEAD"?null:obj.body,{headers});
 }
+
+async function mkwii(request,env,url){
+ if(!["GET","HEAD"].includes(request.method))return fail("Method not allowed.",405);
+ const player=await auth(request,env);
+ if(!player){
+  if(request.headers.get("Sec-Fetch-Dest")==="document")return Response.redirect(url.origin+"/vault",302);
+  return fail("Sign in first.",401);
+ }
+ if(request.headers.get("Origin")&&request.headers.get("Origin")!==url.origin)return fail("Origin not allowed.",403);
+ const base="/games/mkwii/";
+ if(url.pathname===base.slice(0,-1))return Response.redirect(url.origin+base,302);
+ let path;
+ try{path=(url.pathname.slice(base.length)||"index.html").split("/").map(decodeURIComponent)}catch{return fail("Invalid path.",400)}
+ if(path.some(p=>!p||p==="."||p===".."||/[\\/\x00-\x1f\x7f]/.test(p))||encoder.encode(path.join("/")).length>800)return fail("Invalid path.",400);
+ const name=path.join("/");
+ // Never serve the source WBFS, other accounts' files, or objects outside this prefix.
+ const key="personal-site/"+player+"/"+name;
+ const bucket=env.MKWII_ASSETS;
+ if(!bucket)return fail("Private Mario Kart Wii storage is not configured.",503);
+ const types={html:"text/html; charset=utf-8",js:"text/javascript; charset=utf-8",mjs:"text/javascript; charset=utf-8",css:"text/css; charset=utf-8",wasm:"application/wasm",json:"application/json",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",webp:"image/webp",ico:"image/x-icon",svg:"image/svg+xml",woff:"font/woff",woff2:"font/woff2",ttf:"font/ttf"};
+ const headers=new Headers({...safeHeaders,"Content-Type":name.startsWith("disc/")?"application/octet-stream":(types[name.split(".").at(-1).toLowerCase()]||"application/octet-stream"),"Cross-Origin-Opener-Policy":"same-origin","Cross-Origin-Embedder-Policy":"require-corp","Cross-Origin-Resource-Policy":"same-origin","Accept-Ranges":"bytes"});
+ let object;
+ if(request.method==="HEAD"){
+  object=await bucket.head(key);
+  if(!object)return fail("Personal game file not uploaded.",404);
+  headers.set("Content-Length",String(object.size));
+  return new Response(null,{headers});
+ }
+ const range=request.headers.get("Range");
+ try{object=await bucket.get(key,range&&!request.headers.has("If-Range")?{range:request.headers}:undefined)}
+ catch(e){
+  if(!String(e.message).endsWith("(10039)"))throw e;
+  const meta=await bucket.head(key);
+  if(!meta)return fail("Personal game file not uploaded.",404);
+  headers.set("Content-Range","bytes */"+meta.size);
+  return new Response(null,{status:416,headers});
+ }
+ if(!object)return fail("Personal game file not uploaded.",404);
+ const r=object.range;
+ let status=200,length=object.size;
+ if(r&&Number.isSafeInteger(r.offset)&&Number.isSafeInteger(r.length)&&r.length>0&&r.length<object.size){
+  status=206;length=r.length;
+  headers.set("Content-Range","bytes "+r.offset+"-"+(r.offset+r.length-1)+"/"+object.size);
+ }
+ headers.set("Content-Length",String(length));
+ return new Response(object.body,{status,headers});
+}
+
 const html= String.raw`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Study-v9 | Private storage</title>
 <style>body{background:#10141e;color:#e7edf7;font:16px system-ui;margin:0}main{max-width:680px;margin:40px auto;padding:24px}a{color:#9ac5ff}section{background:#1b2333;border:1px solid #38455d;border-radius:14px;padding:22px;margin:20px 0}label{display:block;margin-top:14px}input,button{font:inherit;border-radius:7px;padding:10px;margin:5px 0;color:inherit;background:#10141e;border:1px solid #586783;max-width:100%;box-sizing:border-box}button{background:#244b80;cursor:pointer}button:disabled{opacity:.5}p{line-height:1.55}progress{width:100%}small{color:#aebbd1}</style>
 <main><a href="/">Back to Study-v9</a><h1>Private player storage</h1><p>Storage test for personal Terraria archives. Each player uses their own account and their own files. This does not launch the game yet.</p>
 <section><form id="login"><label for="player">Username</label><input id="player" name="username" required minlength="3" maxlength="32" pattern="[a-z0-9_\-]{3,32}" autocomplete="username"><label for="key">Password (12 characters minimum)</label><input id="key" name="password" type="password" required minlength="12" maxlength="128" autocomplete="current-password"><div id="inviteBox" hidden><label for="invite">One-time invitation code</label><input id="invite" autocomplete="off"></div><label><input id="remember" type="checkbox"> Remember me on this personal device</label><br><button id="submitLogin">Sign in</button> <button type="button" id="toggleRegister">Create account</button></form><p id="account"></p><button id="logout" hidden>Sign out</button> <button id="changeToggle" type="button" hidden>Change password</button><form id="changeForm" hidden><label for="currentPassword">Current password</label><input id="currentPassword" type="password" autocomplete="current-password" required minlength="12" maxlength="128"><label for="newPassword">New password</label><input id="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"><label for="confirmPassword">Confirm new password</label><input id="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"><br><button id="changeSubmit">Save new password</button><p><small>Changing your password signs you out. Your stored files are not changed.</small></p></form></section>
-<section id="storage" hidden><h2>Terraria archive</h2><p>Use only your own legally obtained files where private backup is permitted. For now, test with a harmless .txt file. A new upload replaces the old one. Do not upload on two devices simultaneously.</p><input id="file" type="file" accept=".tar,.gz,.txt"><br><button id="upload">Upload personal archive</button> <button id="restore">Restore test file</button><p><small>Limit: 1 GiB per player. Restore saves a file; automatic game import is not implemented.</small></p><p id="archive"></p><p><a href="/games/terraria/">Open private Terraria test</a> (requires uploaded runtime and your own Content archive; separate personal browser profile).</p></section><progress id="progress" max="1" value="0"></progress><p id="status" role="status" aria-live="polite"></p></main>
+<section id="storage" hidden><h2>Terraria archive</h2><p>Use only your own legally obtained files where private backup is permitted. For now, test with a harmless .txt file. A new upload replaces the old one. Do not upload on two devices simultaneously.</p><input id="file" type="file" accept=".tar,.gz,.txt"><br><button id="upload">Upload personal archive</button> <button id="restore">Restore test file</button><p><small>Limit: 1 GiB per player. Restore saves a file; automatic game import is not implemented.</small></p><p id="archive"></p><p><a href="/games/mkwii/">Open your personal Mario Kart Wii build</a> (requires your own authorized PAL runtime and disc files uploaded by the administrator).</p><p><a href="/games/terraria/">Open private Terraria test</a> (requires uploaded runtime and your own Content archive; separate personal browser profile).</p></section><progress id="progress" max="1" value="0"></progress><p id="status" role="status" aria-live="polite"></p></main>
 <script>
 const el=id=>document.getElementById(id);
 let account=null,busy=false,register=false;
@@ -220,6 +268,7 @@ export default {
  async fetch(request,env){
   const url=new URL(request.url);
   try{
+   if(url.pathname==="/games/mkwii"||url.pathname.startsWith("/games/mkwii/")) return await mkwii(request,env,url);
    if(url.pathname==="/games/terraria"||url.pathname.startsWith("/games/terraria/")) return await terrarium(request,env,url);
    if(["/vault","/vault/stardew","/vault/terraria-saves"].includes(url.pathname)) return new Response(vaultPage(url.pathname.split("/")[2]||"terraria"),{headers:{...safeHeaders,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}});
    if(url.pathname.startsWith("/api/account/")) return await accountRoute(request,env,url);
