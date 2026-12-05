@@ -168,7 +168,7 @@ async function terrarium(request,env,url){
  return new Response(request.method==="HEAD"?null:obj.body,{headers});
 }
 
-async function mkwii(request,env,url){
+async function mkwii(request,env,url,galaxy=false){
  if(!["GET","HEAD"].includes(request.method))return fail("Method not allowed.",405);
  const player=await auth(request,env);
  if(!player){
@@ -176,14 +176,15 @@ async function mkwii(request,env,url){
   return fail("Sign in first.",401);
  }
  if(request.headers.get("Origin")&&request.headers.get("Origin")!==url.origin)return fail("Origin not allowed.",403);
- const base="/games/mkwii/";
+ const base=galaxy?"/games/mario-galaxy/":"/games/mkwii/";
  if(url.pathname===base.slice(0,-1))return Response.redirect(url.origin+base,302);
  let path;
  try{path=(url.pathname.slice(base.length)||"index.html").split("/").map(decodeURIComponent)}catch{return fail("Invalid path.",400)}
  if(path.some(p=>!p||p==="."||p===".."||/[\\/\x00-\x1f\x7f]/.test(p))||encoder.encode(path.join("/")).length>800)return fail("Invalid path.",400);
  const name=path.join("/");
  // Never serve the source WBFS, other accounts' files, or objects outside this prefix.
- const key="personal-site/"+player+"/"+name;
+ if(galaxy&&!/^(?:index\.html|petari\.(?:wasm|js)|shell\.js|audio-worklet\.js|coi-serviceworker\.js|shader-seed\.bin|favicon\.ico|game\.index|(?:game|movies)-\d{3}\.data)$/.test(name))return fail("File not available.",404);
+ const key=(galaxy?"mario-galaxy/":"personal-site/")+player+"/"+name;
  const bucket=env.MKWII_ASSETS;
  if(!bucket)return fail("Private Mario Kart Wii storage is not configured.",503);
  const types={html:"text/html; charset=utf-8",js:"text/javascript; charset=utf-8",mjs:"text/javascript; charset=utf-8",css:"text/css; charset=utf-8",wasm:"application/wasm",json:"application/json",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",webp:"image/webp",ico:"image/x-icon",svg:"image/svg+xml",woff:"font/woff",woff2:"font/woff2",ttf:"font/ttf"};
@@ -268,6 +269,7 @@ export default {
  async fetch(request,env){
   const url=new URL(request.url);
   try{
+   if(url.pathname==="/games/mario-galaxy"||url.pathname.startsWith("/games/mario-galaxy/")) return await mkwii(request,env,url,true);
    if(url.pathname==="/games/mkwii"||url.pathname.startsWith("/games/mkwii/")) return await mkwii(request,env,url);
    if(url.pathname==="/games/terraria"||url.pathname.startsWith("/games/terraria/")) return await terrarium(request,env,url);
    if(["/vault","/vault/stardew","/vault/terraria-saves"].includes(url.pathname)) return new Response(vaultPage(url.pathname.split("/")[2]||"terraria"),{headers:{...safeHeaders,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}});
