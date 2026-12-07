@@ -6,7 +6,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - name: Check test application configuration
         env:
@@ -23,7 +23,7 @@ jobs:
           cd "$RUNNER_TEMP/photon-test"
           node --version
           npm init -y >/dev/null
-          npm install --ignore-scripts --no-audit --no-fund --save-exact @photonengine/realtime-core ws
+          npm install --ignore-scripts --no-audit --no-fund --save-exact @photonengine/realtime-core@6.0.3 ws@8.23.1
           npm ls @photonengine/realtime-core ws
       - name: Connect two clients and verify bidirectional events
         env:
@@ -36,42 +36,64 @@ jobs:
           import { randomUUID } from 'node:crypto';
           import assert from 'node:assert/strict';
           const appId = process.env.PHOTON_TEST_APP_ID;
-          const clients = [];
-          const roomName = 'probe-' + randomUUID();
           const wait = (client, code, expected) => new Promise((resolve,reject)=>{
+            let off=()=>{};
             const timer=setTimeout(()=>{off();reject(new Error('Event timeout'));},15000);
-            const off=client.onEvent(code,({data})=>{
+            off=client.onEvent(code,({data})=>{
               if(data!==expected)return;
               clearTimeout(timer);off();resolve();
             });
           });
-          try {
-            for(let i=0;i<2;i++){
-              const c=await createRealtimeClient({appId,appVersion:'study-isolated-probe-v1',protocol:'wss'});
-              clients.push(c);
-              await c.connect();
-              console.log('Client '+(i+1)+' connected');
+          async function attempt(alternativePorts) {
+            const clients=[];
+            const roomName='probe-'+randomUUID();
+            let stage='connect';
+            let region=null;
+            console.log('Attempt with alternative ports:',alternativePorts);
+            try {
+              for(let i=0;i<2;i++){
+                const c=await createRealtimeClient({appId,appVersion:'study-isolated-probe-v1',protocol:'wss',regionSelection:'select',useAlternativePorts:alternativePorts,disconnectTimeoutMs:20000});
+                clients.push(c);
+                c.on('disconnected',({cause})=>console.log('Client '+(i+1)+' disconnected:',cause));
+                const list=c.availableRegions();
+                const connected=c.connect({auth:{userId:randomUUID()}});
+                connected.catch(()=>{});
+                const regions=await list;
+                if(!region)region=regions.find(r=>r.code==='us')?.code||regions[0]?.code;
+                if(!region||!regions.some(r=>r.code===region))throw Error('Shared region unavailable');
+                await c.selectRegion(region);
+                await connected;
+                console.log('Client '+(i+1)+' connected to '+region);
+              }
+              const [a,b]=clients;
+              stage='create room';
+              await a.createRoom(roomName,{maxPlayers:2,isVisible:false});
+              console.log('Client 1 created room');
+              stage='join room';
+              await b.joinRoom(roomName);
+              assert.equal(b.room.playerCount,2);
+              console.log('Two clients in the same room');
+              stage='event exchange';
+              for(const [sender,receiver,code] of [[a,b,1],[b,a,2]]){
+                const token=randomUUID();
+                const pending=wait(receiver,code,token);
+                pending.catch(()=>{});
+                assert.equal(sender.sendEvent(code,token,{receivers:'others'}),true);
+                await pending;
+                console.log('Event '+code+': PASS');
+              }
+              console.log('PASS: independent Photon transport only, not game multiplayer.');
+              return true;
+            } catch(e) {
+              console.error('Failure at '+stage+': '+String(e.code||e.name||'error'));
+              return false;
+            } finally {
+              for(const c of clients){try{c.dispose();}catch{}}
             }
-            const [a,b]=clients;
-            await a.joinOrCreateRoom(roomName,{maxPlayers:2,isVisible:false});
-            await b.joinRoom(roomName);
-            assert.equal(b.room.playerCount,2);
-            console.log('Two clients in the same test room');
-            const token=randomUUID();
-            const receivedB=wait(b,1,token);
-            assert.equal(a.sendEvent(1,token,{receivers:'others'}),true);
-            await receivedB;
-            console.log('Client A to B: PASS');
-            const receivedA=wait(a,2,token);
-            assert.equal(b.sendEvent(2,token,{receivers:'others'}),true);
-            await receivedA;
-            console.log('Client B to A: PASS');
-            console.log('PASS: independent Photon transport only, not game multiplayer.');
-          } catch(e) {
-            console.error('Test failed:',String(e.code||e.name||'error'));
-            process.exitCode=1;
-          } finally {
-            for(const c of clients){try{c.dispose();}catch{}}
+          }
+          if(!await attempt(true)){
+            await new Promise(r=>setTimeout(r,2000));
+            if(!await attempt(false))process.exitCode=1;
           }
           JS
-          timeout 90s node test.mjs
+          timeout 150s node test.mjs
