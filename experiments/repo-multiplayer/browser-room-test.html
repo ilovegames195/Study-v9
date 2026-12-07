@@ -31,7 +31,7 @@ el("connect").onclick=async()=>{if(client||busy)return;const id=el("app").value.
   if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)||!/[1-9a-f]/i.test(id)){log("Enter a valid App ID for your own test app.");return;}
   if(!/^[a-z]{2,8}$/.test(region)){log("Invalid region.");return;}
   busy=true;refresh();try{await loadSDK();const P=globalThis.Photon.LoadBalancing;
-    const c=new P.LoadBalancingClient(P.Constants.ConnectionProtocol.Wss,id,"study-room-probe-v1");client=c;
+    const c=new P.LoadBalancingClient(globalThis.Photon.ConnectionProtocol.Wss,id,"study-room-probe-v1");client=c;
     c.onStateChange=s=>{if(client!==c)return;log("State: "+s);refresh();};
     c.onRoomList=()=>{if(client===c){joining=false;log("Lobby ready.");refresh();}};
     c.onJoinRoom=()=>{if(client===c){joining=false;received=0;log("Joined test room.");refresh();}};
