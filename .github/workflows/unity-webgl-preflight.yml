@@ -9,7 +9,7 @@ permissions:
 jobs:
   preflight:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - name: Check runner capacity
         shell: bash
@@ -40,7 +40,15 @@ jobs:
           fi
           echo "Verified image: $found"
           echo "UNITY_IMAGE=$found" >> "$GITHUB_ENV"
-          echo "Exact WebGL image: `$found`" >> "$GITHUB_STEP_SUMMARY"
+          printf "Exact WebGL image: %s\n" "$found" >> "$GITHUB_STEP_SUMMARY"
+      - name: Download editor and check WebGL installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$UNITY_IMAGE"
+          docker image inspect "$UNITY_IMAGE" --format 'Image size in bytes: {{.Size}}'
+          docker run --rm --network none --entrypoint /bin/bash "$UNITY_IMAGE" -c 'set -e; test -x /opt/unity/Editor/Unity; test -d /opt/unity/Editor/Data/PlaybackEngines/WebGLSupport; echo "Unity executable and WebGL module present"'
+          df -h /
       - name: Check license configuration without exposing credentials
         shell: bash
         env:
