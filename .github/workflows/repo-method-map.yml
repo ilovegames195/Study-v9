@@ -175,7 +175,7 @@ jobs:
           print('Imported functions:',imports,'defined bodies:',len(bodies),'initialized table slots:',len(table))
           shown=0
           for m in methods:
-              name=m.get('Name',''); cls,_,method=name.partition('$')
+              name=m.get('Name',''); cls,_,method=name.partition(chr(36)*2)
               if cls not in exact and not cls.startswith('NetworkConnect.'): continue
               if not any(t.lower() in method.lower() for t in terms): continue
               addr=m.get('Address'); index=table.get(addr)
@@ -195,7 +195,7 @@ jobs:
           selected=defaultdict(set)
           for m in methods:
               name=m.get('Name','')
-              cls,_,method=name.partition('$')
+              cls,_,method=name.partition(chr(36)*2)
               idx=table.get(m.get('Address'))
               if idx is None: continue
               reverse[idx].add(name)
@@ -203,6 +203,30 @@ jobs:
                   selected[idx].add(name)
           Path('call-map.json').write_text(json.dumps({'names':{str(k):sorted(v) for k,v in reverse.items()},'selected':{str(k):sorted(v) for k,v in selected.items()}}))
           print('Selected functions for call analysis:',len(selected))
+          # Enumerate the transport implementations from the actual mapped methods.
+          transport={}
+          for idx,labels in reverse.items():
+              for name in sorted(labels):
+                  cls,_,method=name.partition(chr(36)*2)
+                  if not ('Photon' in cls or 'ExitGames' in cls): continue
+                  if not ('Socket' in cls or 'WebSocket' in cls): continue
+                  if method in ('Connect','Send','Receive','Disconnect','Poll','Awake','Start','.ctor') or 'WebSocket' in cls:
+                      transport.setdefault(str(idx),[]).append(name)
+          # Read import names from the binary, never from guessed symbols.
+          import_names={}
+          if 2 in sections:
+              ir=Reader(sections[2]); idx=0
+              for _ in range(ir.u()):
+                  module=ir.name().decode('utf-8','replace'); name=ir.name().decode('utf-8','replace'); kind=ir.byte()
+                  if kind==0:
+                      ir.u(); import_names[str(idx)]=module+'.'+name; idx+=1
+                  elif kind==1: ir.byte(); ir.limits()
+                  elif kind==2: ir.limits()
+                  elif kind==3: ir.byte(); ir.byte()
+                  elif kind==4: ir.u(); ir.u()
+          Path('transport-map.json').write_text(json.dumps({'roots':transport,'imports':import_names}))
+          print('Mapped transport functions:',len(transport))
+
           print('Body size is static evidence only; nontrivial bodies may still be stubs or rely on unavailable services.')
           PY
       - name: Trace selected networking calls
@@ -242,6 +266,52 @@ jobs:
                   if relevant:
                       print('  ',count,'x',', '.join(relevant[:3])[:240])
           print('Static call graph only. No external game service contacted, no authentication changed, and no game assets published.')
+          PY
+      - name: Audit browser transport reachability
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/repo-map"
+          python3 - <<'PY'
+          import json,re,subprocess,collections
+          from pathlib import Path
+          t=json.loads(Path('transport-map.json').read_text())
+          names=json.loads(Path('call-map.json').read_text())['names']
+          roots=t['roots']; imports=t['imports']
+          graph=collections.defaultdict(set); indirect=set(); current=None
+          headers=re.compile(r'^\s*[0-9a-fA-F]+\s+func\[(\d+)\]')
+          direct=re.compile(r'\|\s*(?:return_)?call\s+(\d+)\b')
+          with subprocess.Popen(['wasm-objdump','-d','game.wasm'],stdout=subprocess.PIPE,text=True,errors='replace') as proc:
+              for line in proc.stdout:
+                  m=headers.search(line)
+                  if m: current=m.group(1); continue
+                  if current is None: continue
+                  m=direct.search(line)
+                  if m: graph[current].add(m.group(1))
+                  elif re.search(r'\|\s*(?:return_)?call_indirect\b',line): indirect.add(current)
+              if proc.wait(): raise SystemExit('Disassembly failed')
+          if not graph: raise SystemExit('No direct calls decoded')
+          print('Transport class inventory:')
+          classes=collections.Counter(n.partition(chr(36)*2)[0] for labels in roots.values() for n in labels)
+          for cls,count in sorted(classes.items()): print(cls[:160],count)
+          for idx,labels in sorted(roots.items(),key=lambda x:int(x[0])):
+              if not any(n.partition(chr(36)*2)[2] in ('Connect','Send','Receive','Disconnect') for n in labels): continue
+              q=collections.deque([(idx,0)]); visited={idx}; found=set(); boundary=False; dyn=False
+              while q:
+                  node,depth=q.popleft()
+                  if node in imports: found.add(imports[node]); continue
+                  dyn |= node in indirect
+                  if depth==5:
+                      boundary |= bool(graph.get(node)); continue
+                  for dst in graph.get(node,()):
+                      if dst not in visited and len(visited)<12000:
+                          visited.add(dst);q.append((dst,depth+1))
+              print('TRANSPORT',', '.join(labels[:2])[:180], 'direct imports within 5 edges:',len(found),'indirect present:',dyn,'depth boundary:',boundary)
+              print('  imports:', ', '.join(sorted(found)[:30]) or '(none identified)')
+              for dst in sorted(graph.get(idx,()),key=int):
+                  targets=[n for n in names.get(dst,[]) if re.search(r'Socket|WebSocket|Photon|Connect|Send|Receive|NotSupported',n,re.I)]
+                  if targets: print('  direct:',', '.join(targets[:3])[:200])
+          print('Bounded static direct-call analysis; indirect calls and minified import names prevent definitive transport conclusions.')
           PY
       - name: Remove temporary inputs and generated files
         if: always()
