@@ -101,6 +101,96 @@ jobs:
                   print('  '+re.sub(r'[^a-zA-Z0-9_.$:<>+ -]','?',m['Name'])[:160]+' table index '+str(m['Address']))
           print('Nonzero entries do not prove successful calls, network compatibility or working multiplayer.')
           PY
+      - name: Verify mapped table entries and function bodies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/repo-map"
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          b=Path('game.wasm').read_bytes()
+          class Reader:
+              def __init__(self,b): self.b=b; self.p=0
+              def byte(self):
+                  x=self.b[self.p]; self.p+=1; return x
+              def u(self,signed=False):
+                  x=0; shift=0
+                  while True:
+                      v=self.byte(); x|=(v&127)<<shift; shift+=7
+                      if not v&128: return x-(1<<shift) if signed and v&64 else x
+                      if shift>70: raise ValueError('invalid LEB')
+              def take(self,n):
+                  x=self.b[self.p:self.p+n]; self.p+=n
+                  if len(x)!=n: raise ValueError('truncated section')
+                  return x
+              def name(self): return self.take(self.u())
+              def limits(self):
+                  flags=self.u(); self.u()
+                  if flags&1: self.u()
+              def expr(self,op):
+                  if self.byte()!=op: raise ValueError('unsupported constant expression')
+                  x=self.u(signed=op==0x41)
+                  if self.byte()!=11: raise ValueError('invalid expression')
+                  return x
+          r=Reader(b); r.take(8); sections={}
+          while r.p<len(b):
+              i=r.byte(); sections[i]=r.take(r.u())
+          imports=0
+          if 2 in sections:
+              r=Reader(sections[2])
+              for _ in range(r.u()):
+                  r.name(); r.name(); kind=r.byte()
+                  if kind==0: r.u(); imports+=1
+                  elif kind==1: r.byte(); r.limits()
+                  elif kind==2: r.limits()
+                  elif kind==3: r.byte(); r.byte()
+                  elif kind==4: r.u(); r.u()
+                  else: raise ValueError('unsupported import')
+          r=Reader(sections[9]); table={}
+          for _ in range(r.u()):
+              flags=r.u()
+              if flags>7: raise ValueError('unsupported element flags')
+              active=not flags&1
+              tab=r.u() if active and flags&2 else 0
+              off=r.expr(0x41) if active else 0
+              if flags in (1,2,3,5,6,7): r.byte()
+              for i in range(r.u()):
+                  if flags&4:
+                      op=r.byte()
+                      if op==0xd2: fn=r.u()
+                      elif op==0xd0: r.u(); fn=None
+                      else: raise ValueError('unsupported reference expression')
+                      if r.byte()!=11: raise ValueError('invalid reference expression')
+                  else: fn=r.u()
+                  if active and tab==0: table[off+i]=fn
+          r=Reader(sections[10]); bodies=[]
+          for _ in range(r.u()):
+              fn=Reader(r.take(r.u()))
+              for _ in range(fn.u()): fn.u(); fn.byte()
+              bodies.append(fn.b[fn.p:])
+          methods=json.loads(Path('mapping/script.json').read_text(encoding='utf-8-sig'))['ScriptMethod']
+          exact={'MainMenuOpen','NetworkConnect','NetworkManager','Photon.Pun.PhotonNetwork','Photon.Realtime.LoadBalancingClient'}
+          terms=('ConnectUsingSettings','CreateRoom','JoinRoom','OnJoinedRoom','OnPhotonSerializeView','PlayerSpawnedRPC','NetworkConnect','Start','Awake','Update','Lobby','Multiplayer','Singleplayer','SinglePlayer')
+          print('Imported functions:',imports,'defined bodies:',len(bodies),'initialized table slots:',len(table))
+          shown=0
+          for m in methods:
+              name=m.get('Name',''); cls,_,method=name.partition('$')
+              if cls not in exact and not cls.startswith('NetworkConnect.'): continue
+              if not any(t.lower() in method.lower() for t in terms): continue
+              addr=m.get('Address'); index=table.get(addr)
+              if index is None: status='no initialized table entry'
+              elif index<imports: status='imported function'
+              elif index-imports>=len(bodies): status='out of range'
+              else:
+                  body=bodies[index-imports]
+                  status=str(len(body))+' instruction bytes'
+                  if body in (bytes([11]),bytes([0,11]),bytes([65,0,11]),bytes([15,11])): status+=' (trivial body)'
+              print(name[:160], 'slot',addr,':',status)
+              shown+=1
+          if not shown: raise SystemExit('No relevant method mappings')
+          print('Body size is static evidence only; nontrivial bodies may still be stubs or rely on unavailable services.')
+          PY
       - name: Remove temporary inputs and generated files
         if: always()
         run: rm -rf "$RUNNER_TEMP/repo-map"
