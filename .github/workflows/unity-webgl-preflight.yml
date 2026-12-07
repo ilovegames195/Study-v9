@@ -1,0 +1,52 @@
+name: Unity WebGL cloud preflight
+on:
+  push:
+    branches: [repo-multiplayer-experiment]
+    paths: ['.github/workflows/unity-webgl-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check runner capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          free -h
+          nproc
+          docker system df
+      - name: Find exact Unity WebGL image
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=''
+          for suffix in 4 3 4.0.0; do
+            image="unityci/editor:ubuntu-6000.3.28f1-webgl-${suffix}"
+            if timeout 60 docker manifest inspect "$image" >/tmp/unity-manifest.json 2>/tmp/unity-error; then
+              found="$image"
+              break
+            else
+              echo "Unavailable or registry error for $image"
+              cat /tmp/unity-error
+            fi
+          done
+          if [[ -z "$found" ]]; then
+            echo "::error::No exact editor image verified; check registry errors before selecting another version."
+            exit 1
+          fi
+          echo "Verified image: $found"
+          echo "UNITY_IMAGE=$found" >> "$GITHUB_ENV"
+          echo "Exact WebGL image: `$found`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check license configuration without exposing credentials
+        shell: bash
+        env:
+          HAS_LICENSE: ${{ secrets.UNITY_LICENSE != '' }}
+          HAS_SERIAL: ${{ secrets.UNITY_SERIAL != '' }}
+        run: |
+          echo "License secret configured: $HAS_LICENSE"
+          echo "Serial secret configured: $HAS_SERIAL"
+          echo "No game assets transferred. No Unity activation or compilation attempted."
