@@ -29,3 +29,21 @@ Reference: https://github.com/Dobutsu/repo-quest-vr — its documented pipeline 
 The published port's generic JS socket code and compiled Photon methods are not a verified Unity WebGL transport. PUN's supported WebGL configuration is documented at https://doc.photonengine.com/pun/current/getting-started/initial-setup.
 
 Added `unity-editor/RepoWebGLReadiness.cs`: copy into Assets/Editor of a separate authorized compatible Unity project. Run Tools > REPO Web Experiment > Check WebGL readiness to inventory Unity version, WebGL module, enabled scenes, Photon types, JavaScript native bridges and plugin compatibility flags. It makes no networking calls and does not modify authentication or project settings. The optional batch entry point RepoWebGLReadiness.BuildLocal requires REPO_WEBGL_AUTHORIZED_PROJECT=yes and REPO_WEBGL_LOCAL_OUTPUT set to a separate empty absolute local directory. This creates a development WebGL build using existing scenes and settings, not a multiplayer patch; review settings and legitimate service integration before running the build in a browser. Do not publish game content. The script has not been compiled because no compatible Unity project or editor is available in this environment. No existing game or production site changes.
+
+## Preferred editor reconstruction route (December 7, 2026)
+
+Found a game-specific Unity Project Patcher: https://github.com/Kesomannen/unity-repo-project-patcher (package 0.2.0, GPL-3.0, documented Unity 2022.3.21f1, built-in render pipeline). It reconstructs an editor project locally from a player's own compatible installed game and explicitly restricts the resulting game files to personal use. Do not commit the reconstructed assets or build output.
+
+Verified upstream files:
+- README.md: installation and editor workflow.
+- package.json: editor version and package name.
+- Editor/RepoWrapper.cs: opens Main scene; adds ES3, Photon assembly definition and shader replacement steps.
+- Editor/GeneratePhotonAssembliesStep.cs: creates separate assembly definitions for Photon Realtime, PUN, Voice and related reconstructed scripts.
+- Repo_UnityProjectPatcherSettings.asset: lists desktop-specific Steamworks, audio, Opus and WebRTC DLLs among required inputs. This is evidence of remaining WebGL blockers, not a working browser build.
+
+For an authorized personal reconstruction, use a separate Unity 2022.3.21f1 built-in pipeline project with WebGL support and the upstream packages following their documented installation order:
+1. https://github.com/nomnomab/unity-project-patcher.git
+2. https://github.com/nomnomab/unity-project-patcher-bepinex.git (optional desktop editor wrapper; not a WebGL runtime)
+3. https://github.com/Kesomannen/unity-repo-project-patcher.git
+
+Use the tool window Tools > Unity Project Patcher > Open Window, point it at a compatible locally installed copy, and verify editor import and Main scene locally. Compatibility with the user's installed game version is unknown. In a separate authorized project copy, run the existing RepoWebGLReadiness editor tool. Review native dependencies and supported legitimate Steam/identity integration before attempting a WebGL build. The independent Photon room probe has already validated the test application; the actual game integration remains unverified. No source assets, binaries, or credentials have been added. No Unity build was run.
