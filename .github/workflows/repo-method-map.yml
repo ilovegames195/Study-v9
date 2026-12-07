@@ -1,0 +1,105 @@
+name: REPO multiplayer method mapping
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/repo-method-map.yml'
+permissions:
+  contents: read
+jobs:
+  map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Extract verified temporary inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/repo-map"
+          python3 - <<'PY'
+          import urllib.request, hashlib, gzip, json, os, struct, shutil
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP'])/'repo-map'
+          manifest=json.loads('[["NewestBuild.data.gz.part1","f172a66278851d9396b751a40f76da42344b52ef",20278857],["NewestBuild.data.gz.part2","89b6e9a1c4ba4c0986b078fd4ade9f3fed84b492",20278857],["NewestBuild.data.gz.part3","042806b51c1a6cfbfa3688fb67d8f8e3a2dfb8b8",20278857],["NewestBuild.data.gz.part4","8d171b047300a48b23abe12211c4e3405ef14f02",20278857],["NewestBuild.data.gz.part5","8a4d1a6d011eac2bd88f103e94a2f0b16c036230",20278857],["NewestBuild.data.gz.part6","bdd52b779875bb50ce8910931dc17a1e964ede63",20278857],["NewestBuild.data.gz.part7","4d96607a076e3e3704e4f7ed521c54eb1eec826d",20278857],["NewestBuild.data.gz.part8","9a3b55b03b803350c18285d12759b2be4639edcc",20278857],["NewestBuild.data.gz.part9","24634c7a1af8a08dfee2d0464e356e0ed0b3692b",20278857],["NewestBuild.data.gz.part10","1b9091917bf68630c98ae2ca286810b0d978fa28",20278857],["NewestBuild.data.gz.part11","efef4d5ffb769cc462ac172368d3a0d742e90e0f",20278857],["NewestBuild.data.gz.part12","69e9b886713d3904ecaef74a1996661ed84f990a",20278857],["NewestBuild.data.gz.part13","d2a60e284a63d709637a59a7de5e2a5d31ca4d1f",20278857],["NewestBuild.data.gz.part14","55fc995f3f16c7c8e91ddf76e49f1dfda8d55753",20278857],["NewestBuild.data.gz.part15","4ab18f98a5cbc57b78690d127ef1e326b024ce61",20278857],["NewestBuild.data.gz.part16","a40fed057121040d8a9629b6e98718ce1e517942",20278852],["NewestBuild.wasm.gz.part1","222007fac91a88272d6569734bdfae8603889d21",14601093],["NewestBuild.wasm.gz.part2","5a2ab527866faddb44316e95e2c158df5f41e780",14601093],["NewestBuild.wasm.gz.part3","8db681ccdca507bb1fb753506926837304b6026a",14601091]]')
+          base='https://raw.githubusercontent.com/genizy/web-port/main/repo/Build/'
+          for kind in ['wasm','data']:
+              target=root/(kind+'.packed')
+              with target.open('wb') as out:
+                  for name,sha,size in manifest:
+                      if '.'+kind+'.' not in name: continue
+                      with urllib.request.urlopen(base+name,timeout=90) as r: b=r.read(size+1)
+                      if len(b)!=size or hashlib.sha1(('blob '+str(size)+'\0').encode()+b).hexdigest()!=sha: raise SystemExit('Integrity failure: '+name)
+                      out.write(b)
+              with target.open('rb') as f: magic=f.read(2)
+              dest=root/('game.wasm' if kind=='wasm' else 'game.data')
+              if magic==b'\x1f\x8b':
+                  with gzip.open(target,'rb') as inp, dest.open('wb') as out:
+                      total=0
+                      while b:=inp.read(4*1024*1024):
+                          total+=len(b)
+                          if total>3*1024**3: raise SystemExit('Size limit')
+                          out.write(b)
+              else: target.rename(dest)
+              target.unlink(missing_ok=True)
+          with (root/'game.wasm').open('rb') as f:
+              if f.read(4)!=b'\x00asm': raise SystemExit('Invalid wasm')
+          with (root/'game.data').open('rb') as f:
+              if f.read(16)!=b'UnityWebData1.0\0': raise SystemExit('Unsupported Unity data container')
+              end=struct.unpack('<I',f.read(4))[0]
+              if not 20<=end<=min(16*1024**2,(root/'game.data').stat().st_size): raise SystemExit('Invalid archive header')
+              found=[]
+              while f.tell()<end:
+                  off,size,n=struct.unpack('<III',f.read(12))
+                  if n>4096 or f.tell()+n>end or off+size>(root/'game.data').stat().st_size: raise SystemExit('Invalid archive entry')
+                  name=f.read(n).decode('utf-8','replace')
+                  if name.rsplit('/',1)[-1]=='global-metadata.dat': found.append((off,size))
+              if len(found)!=1: raise SystemExit('Expected exactly one standalone global-metadata.dat; got '+str(len(found)))
+              off,size=found[0]
+              f.seek(off); b=f.read(size)
+              if b[:4]!=b'\xaf\x1b\xb1\xfa': raise SystemExit('Unrecognized IL2CPP metadata')
+              print('IL2CPP metadata version:',struct.unpack_from('<I',b,4)[0])
+              (root/'global-metadata.dat').write_bytes(b)
+          (root/'game.data').unlink()
+          PY
+      - name: Build IL2CPP mapping utility
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/repo-map"
+          git clone --depth 1 --branch v6.7.46 https://github.com/Perfare/Il2CppDumper.git tool
+          dotnet --list-sdks
+          dotnet publish tool/Il2CppDumper/Il2CppDumper.csproj -c Release -f net8.0 -o utility
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('utility/config.json')
+          c=json.loads(p.read_text(encoding='utf-8-sig'))
+          c.update(RequireAnyKey=False,GenerateDummyDll=False,GenerateStruct=True)
+          p.write_text(json.dumps(c))
+          PY
+      - name: Map networking methods (static analysis only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/repo-map"
+          mkdir -p mapping
+          timeout 120s dotnet utility/Il2CppDumper.dll game.wasm global-metadata.dat mapping </dev/null > mapper.log 2>&1 || { tail -n 20 mapper.log; exit 1; }
+          tail -n 12 mapper.log
+          python3 - <<'PY'
+          import json,re
+          from pathlib import Path
+          p=Path('mapping/script.json')
+          if not p.is_file(): raise SystemExit('Mapping tool did not generate method addresses')
+          methods=json.loads(p.read_text(encoding='utf-8-sig')).get('ScriptMethod',[])
+          print('Total mapped methods:',len(methods))
+          terms=['ConnectUsingSettings','CreateRoom','JoinRoom','JoinLobby','OnJoinedRoom','OnPlayerEnteredRoom','RaiseEvent','PhotonNetwork','PhotonPeer','NetworkConnect','NetworkManager']
+          for term in terms:
+              hits=[m for m in methods if term.lower() in m.get('Name','').lower() and isinstance(m.get('Address'),int) and m['Address']>0]
+              print(term+' mapped nonzero entries: '+str(len(hits)))
+              for m in hits[:5]:
+                  print('  '+re.sub(r'[^a-zA-Z0-9_.$:<>+ -]','?',m['Name'])[:160]+' table index '+str(m['Address']))
+          print('Nonzero entries do not prove successful calls, network compatibility or working multiplayer.')
+          PY
+      - name: Remove temporary inputs and generated files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/repo-map"
