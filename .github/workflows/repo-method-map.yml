@@ -189,7 +189,59 @@ jobs:
               print(name[:160], 'slot',addr,':',status)
               shown+=1
           if not shown: raise SystemExit('No relevant method mappings')
+          # Resolve direct function calls to known managed method names.
+          from collections import defaultdict
+          reverse=defaultdict(set)
+          selected=defaultdict(set)
+          for m in methods:
+              name=m.get('Name','')
+              cls,_,method=name.partition('$')
+              idx=table.get(m.get('Address'))
+              if idx is None: continue
+              reverse[idx].add(name)
+              if (cls in ('MainMenuOpen','NetworkConnect','NetworkManager') or cls.startswith('NetworkConnect.')) or (cls in ('Photon.Pun.PhotonNetwork','Photon.Realtime.LoadBalancingClient') and method in ('ConnectUsingSettings','CreateRoom','JoinRoom')) or (('Socket' in cls or 'WebSocket' in cls) and ('Photon' in cls or 'ExitGames' in cls) and method in ('Connect','Send','Receive','Disconnect')):
+                  selected[idx].add(name)
+          Path('call-map.json').write_text(json.dumps({'names':{str(k):sorted(v) for k,v in reverse.items()},'selected':{str(k):sorted(v) for k,v in selected.items()}}))
+          print('Selected functions for call analysis:',len(selected))
           print('Body size is static evidence only; nontrivial bodies may still be stubs or rely on unavailable services.')
+          PY
+      - name: Trace selected networking calls
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/repo-map"
+          if ! command -v wasm-objdump >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq wabt
+          fi
+          python3 - <<'PY'
+          import json,re,subprocess,collections
+          from pathlib import Path
+          data=json.loads(Path('call-map.json').read_text())
+          names=data['names']; selected=data['selected']
+          current=None; calls=collections.defaultdict(collections.Counter); indirect=collections.Counter()
+          headers=re.compile(r'^\s*[0-9a-fA-F]+\s+func\[(\d+)\]')
+          direct=re.compile(r'\|\s*(?:return_)?call\s+(\d+)\b')
+          with subprocess.Popen(['wasm-objdump','-d','game.wasm'],stdout=subprocess.PIPE,text=True,errors='replace') as proc:
+              for line in proc.stdout:
+                  match=headers.search(line)
+                  if match:
+                      current=match.group(1)
+                      continue
+                  if current not in selected: continue
+                  match=direct.search(line)
+                  if match: calls[current][match.group(1)]+=1
+                  elif re.search(r'\|\s*(?:return_)?call_indirect\b',line): indirect[current]+=1
+              if proc.wait(): raise SystemExit('Disassembler failed')
+          if not calls and not indirect: raise SystemExit('No calls detected; verify disassembly format')
+          for idx,labels in selected.items():
+              print('METHOD',', '.join(labels[:3])[:220],'direct targets',len(calls[idx]),'indirect calls',indirect[idx])
+              for target,count in calls[idx].items():
+                  aliases=names.get(target,[])
+                  relevant=[x for x in aliases if re.search(r'Steam|Photon|Network|Lobby|Menu|Socket|Connect|Offline|Singleplayer|Multiplayer|Scene|SetActive',x,re.I)]
+                  if relevant:
+                      print('  ',count,'x',', '.join(relevant[:3])[:240])
+          print('Static call graph only. No external game service contacted, no authentication changed, and no game assets published.')
           PY
       - name: Remove temporary inputs and generated files
         if: always()
