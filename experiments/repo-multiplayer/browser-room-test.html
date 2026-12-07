@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photon room transport test (not R.E.P.O.)</title>
+<style>body{font:16px system-ui;color:#ecf0f4;background:#141820;margin:24px auto;padding:0 16px;max-width:600px}input,button{font:inherit;padding:10px;border:1px solid #687387;border-radius:8px;margin:5px 0}input:not([type=file]){box-sizing:border-box;width:100%}button{background:#d9e8ff;color:#18233a}button:disabled{opacity:.45}label{display:block;margin-top:14px}pre{white-space:pre-wrap;background:#202938;padding:12px;overflow-wrap:anywhere;max-height:260px;overflow:auto}</style>
+<h1>Photon browser transport test</h1><p>This is an independent room and event test, not a playable R.E.P.O. build. Run on a separate local or approved test origin, never on Study-v9's production origin.</p>
+<label>Official Photon Realtime JavaScript SDK file <input id="sdk" type="file" accept=".js"></label>
+<small>Select only Photon-Javascript_SDK.min.js obtained directly from Photon. Selecting it executes its JavaScript locally.</small>
+<label>Your own test application's App ID <input id="app" autocomplete="off" placeholder="Photon Realtime App ID"></label>
+<label>Region <input id="region" value="us" maxlength="8"></label>
+<button id="connect">Connect</button><button id="disconnect" disabled>Disconnect</button>
+<label>Room code <input id="room" maxlength="24" autocomplete="off" autocapitalize="characters"></label>
+<button id="generate">Generate code</button><button id="join" disabled>Join or create room</button><button id="leave" disabled>Leave</button>
+<h2 id="occupancy">Not in a room</h2><button id="ping" disabled>Send test event</button>
+<pre id="log" role="log" aria-live="polite">Choose the official SDK, then enter your own App ID.</pre>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+let client=null,busy=false,joining=false,loaded=false;
+let received=0;
+function log(s){const node=el("log");node.textContent=(node.textContent+"\n"+String(s)).slice(-8000);node.scrollTop=node.scrollHeight;}
+function refresh(){const inRoom=!!client&&client.isJoinedToRoom();const ready=!!client&&client.isInLobby();
+  el("occupancy").textContent=inRoom?client.myRoomActorCount()+"/2 connected":"Not in a room";
+  el("connect").disabled=busy||!!client;el("disconnect").disabled=!client;
+  el("join").disabled=!ready||joining||inRoom;el("leave").disabled=!inRoom;el("ping").disabled=!inRoom;el("sdk").disabled=loaded||busy;
+}
+function loadSDK(){if(loaded)return Promise.resolve();const f=el("sdk").files[0];if(!f)return Promise.reject(Error("Select the official Photon JavaScript SDK."));
+  const url=URL.createObjectURL(f);return new Promise((resolve,reject)=>{const s=document.createElement("script");s.src=url;s.onload=()=>{URL.revokeObjectURL(url);if(!globalThis.Photon?.LoadBalancing?.LoadBalancingClient){s.remove();reject(Error("Photon API not found in SDK"));return;}loaded=true;resolve();};s.onerror=()=>{URL.revokeObjectURL(url);s.remove();reject(Error("SDK load failed"));};document.head.append(s);});
+}
+el("generate").onclick=()=>{el("room").value=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,"0")).join("").toUpperCase();};
+el("connect").onclick=async()=>{if(client||busy)return;const id=el("app").value.trim(),region=el("region").value.trim().toLowerCase();
+  if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)||!/[1-9a-f]/i.test(id)){log("Enter a valid App ID for your own test app.");return;}
+  if(!/^[a-z]{2,8}$/.test(region)){log("Invalid region.");return;}
+  busy=true;refresh();try{await loadSDK();const P=globalThis.Photon.LoadBalancing;
+    const c=new P.LoadBalancingClient(P.Constants.ConnectionProtocol.Wss,id,"study-room-probe-v1");client=c;
+    c.onStateChange=s=>{if(client!==c)return;log("State: "+s);refresh();};
+    c.onRoomList=()=>{if(client===c){joining=false;log("Lobby ready.");refresh();}};
+    c.onJoinRoom=()=>{if(client===c){joining=false;received=0;log("Joined test room.");refresh();}};
+    c.onActorJoin=()=>{if(client===c){log("Actor joined.");refresh();}};
+    c.onActorLeave=()=>{if(client===c){log("Actor left.");refresh();}};
+    c.onOperationResponse=(code,msg,op)=>{if(client===c&&code){joining=false;log("Operation "+op+" failed: "+code);refresh();}};
+    c.onError=code=>{if(client===c){joining=false;log("Photon error: "+code);refresh();}};
+    c.onEvent=(code,data,actor)=>{if(client===c&&code===1&&data&&data.probe==="ping"){received++;log("Received test event from actor "+Number(actor)+" (total "+received+")");}};
+    if(!c.connectToRegionMaster(region))throw Error("Connection request rejected.");
+    log("Connecting via secure WebSocket.");
+  }catch(e){const c=client;client=null;try{c?.disconnect();}catch{}log(e.message);}finally{busy=false;refresh();}
+};
+el("join").onclick=()=>{if(!client||!client.isInLobby()||joining)return;const code=el("room").value.trim().toUpperCase();
+  if(!/^[A-F0-9]{24}$/.test(code)){log("Use the generated 24-character room code.");return;}
+  joining=true;try{if(!client.joinRoom("probe-"+code,{createIfNotExists:true},{isVisible:false,isOpen:true,maxPlayers:2,roomTTL:0,playerTTL:0})){joining=false;log("Room request rejected.");}else log("Joining room...");}catch(e){joining=false;log(e.message);}refresh();
+};
+el("leave").onclick=()=>{if(client?.isJoinedToRoom())client.leaveRoom();};
+el("ping").onclick=()=>{if(client?.isJoinedToRoom()){client.raiseEvent(1,{probe:"ping"});log("Test event sent.");}};
+el("disconnect").onclick=()=>{const c=client;client=null;joining=false;try{c?.disconnect();}finally{log("Disconnected.");refresh();}};
+refresh();
+</script></html>
