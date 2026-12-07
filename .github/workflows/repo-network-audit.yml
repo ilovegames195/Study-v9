@@ -1,0 +1,46 @@
+name: REPO networking audit
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/repo-network-audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Inspect public browser build for networking symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import urllib.request, hashlib, gzip, re, tempfile
+          base = 'https://raw.githubusercontent.com/genizy/web-port/main/repo/Build/'
+          blobs = [
+              ('NewestBuild.wasm.gz.part1','222007fac91a88272d6569734bdfae8603889d21'),
+              ('NewestBuild.wasm.gz.part2','5a2ab527866faddb44316e95e2c158df5f41e780'),
+              ('NewestBuild.wasm.gz.part3','8db681ccdca507bb1fb753506926837304b6026a'),
+          ]
+          parts = []
+          for name, expected in blobs:
+              with urllib.request.urlopen(base+name, timeout=60) as response:
+                  data = response.read(20_000_000)
+              actual = hashlib.sha1(('blob '+str(len(data))+'\0').encode()+data).hexdigest()
+              if actual != expected:
+                  raise SystemExit('Upstream file changed; review before retrying: '+name)
+              parts.append(data)
+              print('Verified '+name)
+          binary = b''.join(parts)
+          if binary.startswith(b'\x1f\x8b'):
+              binary = gzip.decompress(binary)
+          if not binary.startswith(b'\x00asm'):
+              raise SystemExit('Unexpected binary format; cannot audit as Wasm.')
+          print('Wasm size:', len(binary))
+          terms = ['PhotonNetwork','PhotonView','PhotonPeer','LoadBalancingClient','ConnectUsingSettings','JoinRoom','CreateRoom','JoinLobby','OnJoinedRoom','OnPlayerEnteredRoom','RaiseEvent','Rpc','Steamworks','SteamAPI','WebSocket','WebSocketSharp','NetworkManager','NetworkConnect','NetworkManagerPUN','RoomOptions','ExitGames.Client.Photon']
+          print('Marker counts (not proof of functional networking):')
+          for term in terms:
+              print(term+': '+str(len(re.findall(re.escape(term.encode()),binary,re.I))))
+          print('Audit complete. No game files uploaded, executed, or retained as artifacts.')
+          PY
